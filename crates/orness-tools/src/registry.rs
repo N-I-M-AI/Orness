@@ -6,6 +6,7 @@ use std::time::Instant;
 use orness_core::{
     OrnessError, PermissionMode, Result, ToolAccess, ToolDefinition, estimate_tokens,
 };
+use orness_mcp::McpManager;
 use orness_security::{ApprovalRequest, PermissionGrant};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -15,8 +16,8 @@ use crate::limits::truncate_utf8_bytes;
 use crate::schema::validate_arguments;
 use crate::tools::{
     DeleteFileTool, EditFileTool, FindFilesTool, GitBranchTool, GitCheckpointTool, GitCommitTool,
-    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, ReadFileTool, RepoMapTool,
-    RunCommandTool, SearchCodeTool, WriteFileTool,
+    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, McpToolAdapter, ReadFileTool,
+    RepoMapTool, RunCommandTool, SearchCodeTool, WriteFileTool,
 };
 use crate::traits::{Tool, ToolContext, ToolOutput};
 
@@ -89,6 +90,33 @@ impl ToolRegistry {
         let repo_map: Arc<dyn Tool> = Arc::new(RepoMapTool::new());
         registry.tools.insert(repo_map.name().to_string(), repo_map);
         registry
+    }
+
+    /// Creates a registry populated with all 15 built-in tools plus all discovered MCP tools
+    /// (`mcp:<server>:<tool>`) from `manager`, if present.
+    pub fn with_phase4_and_mcp(manager: Option<Arc<McpManager>>) -> Self {
+        let mut registry = Self::with_phase4_defaults();
+        if let Some(mgr) = manager {
+            registry.register_mcp_manager(mgr);
+        }
+        registry
+    }
+
+    /// Registers every tool discovered by `manager` under its unambiguous `mcp:<server>:<tool>`
+    /// namespace. Returns the number of newly registered MCP tools.
+    pub fn register_mcp_manager(&mut self, manager: Arc<McpManager>) -> usize {
+        let discovered = manager.discovered_tools();
+        let mut count = 0_usize;
+        for tool_spec in discovered {
+            let adapter: Arc<dyn Tool> =
+                Arc::new(McpToolAdapter::new(Arc::clone(&manager), tool_spec));
+            let name = adapter.name().to_string();
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.tools.entry(name) {
+                slot.insert(adapter);
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Registers a tool, rejecting duplicate names.

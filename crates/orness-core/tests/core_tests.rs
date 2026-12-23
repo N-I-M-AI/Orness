@@ -4,9 +4,9 @@ use std::path::Path;
 use futures::stream;
 use orness_core::{
     AgentConfig, ConfigLoadOptions, ContextBudget, FinishReason, GenerationParams, InferenceTiming,
-    MemoryConfig, MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig,
-    PermissionMode, Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, TuiConfig,
-    collect_stream, estimate_tokens,
+    McpConfig, MemoryConfig, MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry,
+    OrnessConfig, PermissionMode, ProviderConfig, Role, RoutingConfig, StreamEvent, TaskRole,
+    TokenUsage, ToolCall, ToolCallProtocol, TuiConfig, collect_stream, estimate_tokens,
 };
 use serde_json::json;
 
@@ -359,4 +359,151 @@ tick_rate_ms = 50
     assert!(bad_high.validate().is_err());
 
     Ok(())
+}
+
+#[test]
+fn provider_routing_and_mcp_config_merge_validation_and_redaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        ProviderConfig::default_openai_url_for_kind("llamacpp"),
+        "http://127.0.0.1:8080/v1"
+    );
+    assert_eq!(
+        ProviderConfig::default_openai_url_for_kind("lmstudio"),
+        "http://127.0.0.1:1234/v1"
+    );
+    assert_eq!(
+        ProviderConfig::default_openai_url_for_kind("vllm"),
+        "http://127.0.0.1:8000/v1"
+    );
+
+    let mut cfg = OrnessConfig::default();
+    cfg.merge_toml_str(
+        r#"
+[provider]
+kind = "llamacpp"
+openai_url = "http://127.0.0.1:9090/v1"
+api_key = "sk-test-super-secret-value-1234567890"
+[provider.extra_headers]
+X-Custom-Auth = "secret-header-val"
+
+[routing]
+default = "nim-2-coder"
+planning = "nim-3-coder"
+review = "nim-3-coder"
+coding = "nim-2-coder"
+fast = "nim-2-coder"
+fallback = "nim-2-coder"
+
+[mcp]
+enabled = true
+default_timeout_secs = 20
+max_output_bytes = 4096
+
+[mcp.servers.demo_srv]
+command = "echo"
+args = ["hello"]
+require_approval = true
+[mcp.servers.demo_srv.env]
+API_TOKEN = "ghp_secretTokenValue1234567890abcdef"
+"#,
+        Path::new("phase6.toml"),
+    )?;
+    cfg.validate()?;
+
+    assert_eq!(
+        cfg.provider.effective_endpoint(),
+        "http://127.0.0.1:9090/v1"
+    );
+    let dbg_str = format!("{:?}", cfg.provider);
+    assert!(!dbg_str.contains("sk-test-super-secret"));
+    assert!(!dbg_str.contains("secret-header-val"));
+
+    let mcp_dbg = format!("{:?}", cfg.mcp);
+    assert!(!mcp_dbg.contains("ghp_secretTokenValue"));
+
+    let pretty = cfg.to_toml_pretty()?;
+    assert!(!pretty.contains("sk-test-super-secret"));
+    assert!(!pretty.contains("secret-header-val"));
+    assert!(!pretty.contains("ghp_secretTokenValue"));
+    assert!(pretty.contains("[REDACTED]"));
+
+    // Invalid MCP server name (colon forbidden to keep mcp:<server>:<tool> unambiguous)
+    let mut bad_mcp = OrnessConfig {
+        mcp: McpConfig::default(),
+        ..Default::default()
+    };
+    bad_mcp.merge_toml_str(
+        r#"
+[mcp.servers."bad:name"]
+command = "echo"
+"#,
+        Path::new("bad_mcp.toml"),
+    )?;
+    assert!(bad_mcp.validate().is_err());
+
+    // Invalid repair attempts
+    let mut bad_repair = OrnessConfig::default();
+    bad_repair.agent.max_repair_attempts = 0;
+    assert!(bad_repair.validate().is_err());
+
+    Ok(())
+}
+
+#[test]
+fn deterministic_model_routing_selects_role_and_explicit_fallback() {
+    let registry = ModelProfileRegistry::with_builtins();
+    let routing = RoutingConfig {
+        default: Some("nim-2-coder".to_string()),
+        planning: Some("nim-3-coder".to_string()),
+        review: Some("nim-3-coder".to_string()),
+        coding: Some("nim-2-coder".to_string()),
+        fast: None,
+        fallback: Some("nim-2-coder".to_string()),
+    };
+
+    let only_nim2 = vec![ModelInfo {
+        name: "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M".to_string(),
+        ..Default::default()
+    }];
+
+    // Planning requests nim-3-coder, which is missing -> explicitly falls back to installed nim-2-coder.
+    let plan_route = routing.resolve(
+        TaskRole::Planning,
+        "nim-2-coder",
+        Some(&only_nim2),
+        &registry,
+    );
+    assert_eq!(plan_route.role, TaskRole::Planning);
+    assert_eq!(plan_route.requested_model, "nim-3-coder");
+    assert_eq!(plan_route.profile_id, "nim-2-coder");
+    assert!(plan_route.installed);
+    assert!(plan_route.used_fallback);
+
+    // Coding requests nim-2-coder, which IS installed -> primary selected directly.
+    let code_route = routing.resolve(TaskRole::Coding, "nim-2-coder", Some(&only_nim2), &registry);
+    assert_eq!(code_route.profile_id, "nim-2-coder");
+    assert!(code_route.installed);
+    assert!(!code_route.used_fallback);
+
+    // Fast is unset -> inherits routing.default ("nim-2-coder").
+    let fast_route = routing.resolve(TaskRole::Fast, "generic-local", Some(&only_nim2), &registry);
+    assert_eq!(fast_route.profile_id, "nim-2-coder");
+    assert!(!fast_route.used_fallback);
+
+    // When both nim-2 and nim-3 are installed, planning uses nim-3-coder with no fallback.
+    let both = vec![
+        ModelInfo {
+            name: "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M".to_string(),
+            ..Default::default()
+        },
+        ModelInfo {
+            name: "hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M".to_string(),
+            ..Default::default()
+        },
+    ];
+    let plan_both = routing.resolve(TaskRole::Planning, "nim-2-coder", Some(&both), &registry);
+    assert_eq!(plan_both.profile_id, "nim-3-coder");
+    assert!(plan_both.installed);
+    assert!(!plan_both.used_fallback);
 }

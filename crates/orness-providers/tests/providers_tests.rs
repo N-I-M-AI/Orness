@@ -6,12 +6,12 @@ use orness_core::{
     OrnessError, StreamEvent, TokenUsage, ToolCall, collect_stream,
 };
 use orness_providers::{
-    MockProvider, MockResponse, OllamaConfig, OllamaProvider, StreamDelta, ThinkingStreamSplitter,
-    build_provider,
+    MockProvider, MockResponse, OllamaConfig, OllamaProvider, OpenAiCompatConfig, OpenAiCompatKind,
+    OpenAiCompatProvider, StreamDelta, ThinkingStreamSplitter, build_provider,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn sample_request(model: &str, prompt: &str) -> ChatRequest {
@@ -293,8 +293,16 @@ async fn ollama_chat_stream_handles_thinking_tools_retries_and_errors()
     assert!(matches!(err, Err(OrnessError::ModelNotFound { .. })));
 
     let mut cfg = OrnessConfig::default();
-    cfg.provider.kind = "vllm".to_string();
+    cfg.provider.kind = "unknown-backend".to_string();
     assert!(matches!(build_provider(&cfg), Err(OrnessError::Config(_))));
+    cfg.provider.kind = "vllm".to_string();
+    assert_eq!(build_provider(&cfg)?.id(), "vllm");
+    cfg.provider.kind = "llamacpp".to_string();
+    assert_eq!(build_provider(&cfg)?.id(), "llamacpp");
+    cfg.provider.kind = "lmstudio".to_string();
+    assert_eq!(build_provider(&cfg)?.id(), "lmstudio");
+    cfg.provider.kind = "openai-compatible".to_string();
+    assert_eq!(build_provider(&cfg)?.id(), "openai-compatible");
     cfg.provider.kind = "mock".to_string();
     assert_eq!(build_provider(&cfg)?.id(), "mock");
     Ok(())
@@ -327,5 +335,171 @@ async fn ollama_stream_reports_mid_stream_error_frame() -> Result<(), Box<dyn st
         second,
         Some(Err(OrnessError::ModelNotFound { .. }))
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_compat_models_health_and_sse_streaming_with_reasoning_and_tools()
+-> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header(
+            "authorization",
+            "Bearer sk-local-test-secret-1234567890",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("server", "llama.cpp-server")
+                .set_body_json(json!({
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "NIM-2-Coder-7B-Q4_K_M",
+                            "owned_by": "llamacpp",
+                            "meta": { "n_ctx_train": 32768, "size": 4683071552u64 }
+                        },
+                        {
+                            "id": "NIM-3-Coder-30B-Q4_K_M",
+                            "owned_by": "llamacpp",
+                            "max_model_len": 40960
+                        }
+                    ]
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let sse_body = concat!(
+        ": keepalive comment\n\n",
+        "data: {\"id\":\"cmpl-1\",\"model\":\"NIM-3-Coder-30B-Q4_K_M\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"plan \"}}]}\n\n",
+        "data: {\"id\":\"cmpl-1\",\"model\":\"NIM-3-Coder-30B-Q4_K_M\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"<think>deep</think>Answer \"}}]}\n\n",
+        "data: {\"id\":\"cmpl-1\",\"model\":\"NIM-3-Coder-30B-Q4_K_M\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ready\",\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+        "data: {\"id\":\"cmpl-1\",\"model\":\"NIM-3-Coder-30B-Q4_K_M\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Cargo.toml\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":22}}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header(
+            "authorization",
+            "Bearer sk-local-test-secret-1234567890",
+        ))
+        .respond_with(ResponseTemplate::new(503).set_body_string("temporarily overloaded"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header(
+            "authorization",
+            "Bearer sk-local-test-secret-1234567890",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse_body, "text/event-stream"))
+        .mount(&server)
+        .await;
+
+    let mut cfg = OpenAiCompatConfig::for_kind(OpenAiCompatKind::LlamaCpp);
+    cfg.base_url = server.uri();
+    cfg.api_key = Some("sk-local-test-secret-1234567890".to_string());
+    cfg.max_retries = 2;
+
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("sk-local-test-secret"));
+
+    let provider = OpenAiCompatProvider::new(cfg)?;
+    assert_eq!(provider.id(), "llamacpp");
+    assert_eq!(provider.display_name(), "llama.cpp");
+
+    let health = provider.health_check().await;
+    assert!(health.reachable);
+    assert_eq!(health.version.as_deref(), Some("llama.cpp-server"));
+    assert_eq!(health.model_count, Some(2));
+
+    let models = provider.list_models().await?;
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].context_length, Some(32_768));
+
+    let inspected = provider.inspect_model("NIM-3-Coder-30B-Q4_K_M").await?;
+    assert_eq!(inspected.context_length, Some(40_960));
+
+    let stream = provider
+        .chat_stream(
+            sample_request("NIM-3-Coder-30B-Q4_K_M", "inspect Cargo.toml"),
+            CancellationToken::new(),
+        )
+        .await?;
+    let resp = collect_stream(stream).await?;
+    assert_eq!(resp.message.thinking.as_deref(), Some("plan deep"));
+    assert_eq!(resp.message.content, "Answer ready");
+    assert_eq!(resp.message.tool_calls.len(), 1);
+    assert_eq!(resp.message.tool_calls[0].id.as_deref(), Some("call_abc"));
+    assert_eq!(resp.message.tool_calls[0].name, "read_file");
+    assert_eq!(
+        resp.message.tool_calls[0].arguments,
+        json!({"path": "Cargo.toml"})
+    );
+    assert_eq!(resp.meta.finish_reason, FinishReason::ToolCalls);
+    assert_eq!(resp.meta.usage.prompt_tokens, Some(64));
+    assert_eq!(resp.meta.usage.completion_tokens, Some(22));
+    Ok(())
+}
+
+#[tokio::test]
+async fn openai_compat_redacts_secrets_in_errors_and_handles_not_found()
+-> Result<(), Box<dyn std::error::Error>> {
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": {
+                "message": "Invalid credentials for Bearer sk-leaked-secret-key-9876543210abcdef"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let mut cfg = OpenAiCompatConfig::for_kind(OpenAiCompatKind::Vllm);
+    cfg.base_url = format!("{}/v1", server.uri());
+    cfg.api_key = Some("sk-leaked-secret-key-9876543210abcdef".to_string());
+    cfg.max_retries = 0;
+
+    let provider = OpenAiCompatProvider::new(cfg)?;
+    let err = provider
+        .chat_stream(sample_request("demo", "hi"), CancellationToken::new())
+        .await;
+    match err {
+        Err(OrnessError::ProviderHttp { status, body, .. }) => {
+            assert_eq!(status, 401);
+            assert!(!body.contains("sk-leaked-secret-key"));
+            assert!(body.contains("[REDACTED:"));
+        }
+        Err(other) => {
+            return Err(format!("expected ProviderHttp 401, got {other:?}").into());
+        }
+        Ok(_) => {
+            return Err("expected ProviderHttp 401, got Ok stream".into());
+        }
+    }
+
+    let missing_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": { "message": "model 'nope' not found", "code": "model_not_found" }
+        })))
+        .mount(&missing_server)
+        .await;
+
+    let mut cfg2 = OpenAiCompatConfig::for_kind(OpenAiCompatKind::LmStudio);
+    cfg2.base_url = missing_server.uri();
+    let provider2 = OpenAiCompatProvider::new(cfg2)?;
+    let err2 = provider2
+        .chat_stream(sample_request("nope", "hi"), CancellationToken::new())
+        .await;
+    assert!(matches!(err2, Err(OrnessError::ModelNotFound { .. })));
     Ok(())
 }

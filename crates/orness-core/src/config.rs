@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +9,7 @@ use url::Url;
 
 use crate::error::{OrnessError, Result};
 use crate::profile::ModelProfileOverride;
+use crate::routing::RoutingConfig;
 use crate::types::{ContextBudget, GenerationParams, PermissionMode};
 
 /// Top-level ORNESS configuration.
@@ -17,6 +19,10 @@ pub struct OrnessConfig {
     pub general: GeneralConfig,
     #[serde(default)]
     pub provider: ProviderConfig,
+    #[serde(default)]
+    pub routing: RoutingConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
     #[serde(default)]
     pub context: ContextBudget,
     #[serde(default)]
@@ -56,14 +62,41 @@ impl Default for GeneralConfig {
 }
 
 /// Inference backend connection settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     pub kind: String,
     pub ollama_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_headers: BTreeMap<String, String>,
     pub keep_alive: String,
     pub connect_timeout_secs: u64,
     pub request_timeout_secs: u64,
     pub max_retries: u32,
+}
+
+impl fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_headers: BTreeMap<&str, &str> = self
+            .extra_headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("ProviderConfig")
+            .field("kind", &self.kind)
+            .field("ollama_url", &self.ollama_url)
+            .field("openai_url", &self.openai_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("extra_headers", &masked_headers)
+            .field("keep_alive", &self.keep_alive)
+            .field("connect_timeout_secs", &self.connect_timeout_secs)
+            .field("request_timeout_secs", &self.request_timeout_secs)
+            .field("max_retries", &self.max_retries)
+            .finish()
+    }
 }
 
 impl Default for ProviderConfig {
@@ -71,6 +104,9 @@ impl Default for ProviderConfig {
         Self {
             kind: "ollama".to_string(),
             ollama_url: "http://127.0.0.1:11434".to_string(),
+            openai_url: None,
+            api_key: None,
+            extra_headers: BTreeMap::new(),
             keep_alive: "5m".to_string(),
             connect_timeout_secs: 5,
             request_timeout_secs: 180,
@@ -79,7 +115,172 @@ impl Default for ProviderConfig {
     }
 }
 
-/// Bounded execution settings for the Phase 2 agent engine.
+impl ProviderConfig {
+    /// Returns `true` when `kind` maps to an OpenAI-compatible HTTP/SSE provider.
+    pub fn is_openai_compatible_kind(kind: &str) -> bool {
+        matches!(
+            kind.trim().to_ascii_lowercase().as_str(),
+            "llamacpp"
+                | "llama.cpp"
+                | "lmstudio"
+                | "lm-studio"
+                | "vllm"
+                | "openai-compatible"
+                | "openai"
+        )
+    }
+
+    /// Returns the default local OpenAI-compatible base URL for `kind`.
+    pub fn default_openai_url_for_kind(kind: &str) -> &'static str {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "llamacpp" | "llama.cpp" => "http://127.0.0.1:8080/v1",
+            "lmstudio" | "lm-studio" => "http://127.0.0.1:1234/v1",
+            "vllm" => "http://127.0.0.1:8000/v1",
+            _ => "http://127.0.0.1:8000/v1",
+        }
+    }
+
+    /// Resolves the effective OpenAI-compatible base URL (explicit `openai_url` or kind default).
+    pub fn effective_openai_url(&self) -> String {
+        self.openai_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Self::default_openai_url_for_kind(&self.kind).to_string())
+    }
+
+    /// Resolves the active endpoint URL for whichever provider `kind` is configured.
+    pub fn effective_endpoint(&self) -> String {
+        if Self::is_openai_compatible_kind(&self.kind) {
+            self.effective_openai_url()
+        } else if self.kind.trim().eq_ignore_ascii_case("mock") {
+            "mock://local".to_string()
+        } else {
+            self.ollama_url.clone()
+        }
+    }
+}
+
+fn default_mcp_enabled() -> bool {
+    true
+}
+
+fn default_mcp_require_approval() -> bool {
+    true
+}
+
+/// Configuration for a single external MCP (Model Context Protocol) stdio server (Phase 6).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default = "default_mcp_enabled")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    #[serde(default = "default_mcp_require_approval")]
+    pub require_approval: bool,
+}
+
+impl fmt::Debug for McpServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let masked_env: BTreeMap<&str, &str> = self
+            .env
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("McpServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &masked_env)
+            .field("cwd", &self.cwd)
+            .field("enabled", &self.enabled)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("require_approval", &self.require_approval)
+            .finish()
+    }
+}
+
+/// Top-level MCP client configuration (`[mcp]` / `[mcp.servers.<name>]` in TOML).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpConfig {
+    #[serde(default = "default_mcp_enabled")]
+    pub enabled: bool,
+    pub default_timeout_secs: u64,
+    pub max_output_bytes: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, McpServerConfig>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            default_timeout_secs: 30,
+            max_output_bytes: 6_144,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
+impl McpConfig {
+    /// Validates MCP client bounds and configured server definitions.
+    pub fn validate(&self) -> Result<()> {
+        if self.default_timeout_secs < 1 {
+            return Err(OrnessError::Config(
+                "mcp.default_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.max_output_bytes < 256 {
+            return Err(OrnessError::Config(
+                "mcp.max_output_bytes must be at least 256".to_string(),
+            ));
+        }
+        for (name, server) in &self.servers {
+            if name.trim().is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(OrnessError::Config(format!(
+                    "invalid MCP server name '{name}' (allowed characters: [A-Za-z0-9_-])"
+                )));
+            }
+            if server.command.trim().is_empty() || server.command.contains('\0') {
+                return Err(OrnessError::Config(format!(
+                    "mcp.servers.{name}.command must be non-empty and contain no NUL bytes"
+                )));
+            }
+            if let Some(secs) = server.timeout_secs
+                && secs < 1
+            {
+                return Err(OrnessError::Config(format!(
+                    "mcp.servers.{name}.timeout_secs must be at least 1"
+                )));
+            }
+            if let Some(cwd) = &server.cwd
+                && cwd.contains('\0')
+            {
+                return Err(OrnessError::Config(format!(
+                    "mcp.servers.{name}.cwd must not contain NUL bytes"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_max_repair_attempts() -> u32 {
+    3
+}
+
+/// Bounded execution settings for the Phase 2–6 agent engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConfig {
     pub max_iterations: u32,
@@ -91,6 +292,8 @@ pub struct AgentConfig {
     pub max_repeated_actions: u32,
     pub max_tool_output_bytes: usize,
     pub max_total_tokens: u32,
+    #[serde(default = "default_max_repair_attempts")]
+    pub max_repair_attempts: u32,
 }
 
 impl Default for AgentConfig {
@@ -105,6 +308,7 @@ impl Default for AgentConfig {
             max_repeated_actions: 2,
             max_tool_output_bytes: 6_144,
             max_total_tokens: 24_576,
+            max_repair_attempts: default_max_repair_attempts(),
         }
     }
 }
@@ -146,6 +350,12 @@ impl AgentConfig {
             return Err(OrnessError::Config(
                 "agent.max_total_tokens must be at least 512".to_string(),
             ));
+        }
+        if !(1..=10).contains(&self.max_repair_attempts) {
+            return Err(OrnessError::Config(format!(
+                "agent.max_repair_attempts must be between 1 and 10, got {}",
+                self.max_repair_attempts
+            )));
         }
         Ok(())
     }
@@ -307,6 +517,10 @@ struct OrnessConfigLayer {
     #[serde(default)]
     provider: Option<ProviderConfigLayer>,
     #[serde(default)]
+    routing: Option<RoutingConfigLayer>,
+    #[serde(default)]
+    mcp: Option<McpConfigLayer>,
+    #[serde(default)]
     context: Option<ContextBudgetLayer>,
     #[serde(default)]
     generation: Option<GenerationParams>,
@@ -336,10 +550,33 @@ struct GeneralConfigLayer {
 struct ProviderConfigLayer {
     kind: Option<String>,
     ollama_url: Option<String>,
+    openai_url: Option<String>,
+    api_key: Option<String>,
+    #[serde(default)]
+    extra_headers: BTreeMap<String, String>,
     keep_alive: Option<String>,
     connect_timeout_secs: Option<u64>,
     request_timeout_secs: Option<u64>,
     max_retries: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RoutingConfigLayer {
+    default: Option<String>,
+    planning: Option<String>,
+    review: Option<String>,
+    coding: Option<String>,
+    fast: Option<String>,
+    fallback: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct McpConfigLayer {
+    enabled: Option<bool>,
+    default_timeout_secs: Option<u64>,
+    max_output_bytes: Option<usize>,
+    #[serde(default)]
+    servers: BTreeMap<String, McpServerConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -365,6 +602,7 @@ struct AgentConfigLayer {
     max_repeated_actions: Option<u32>,
     max_tool_output_bytes: Option<usize>,
     max_total_tokens: Option<u32>,
+    max_repair_attempts: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -496,6 +734,15 @@ impl OrnessConfig {
             if let Some(v) = p.ollama_url {
                 self.provider.ollama_url = v;
             }
+            if let Some(v) = p.openai_url {
+                self.provider.openai_url = Some(v);
+            }
+            if let Some(v) = p.api_key {
+                self.provider.api_key = Some(v);
+            }
+            for (k, v) in p.extra_headers {
+                self.provider.extra_headers.insert(k, v);
+            }
             if let Some(v) = p.keep_alive {
                 self.provider.keep_alive = v;
             }
@@ -507,6 +754,40 @@ impl OrnessConfig {
             }
             if let Some(v) = p.max_retries {
                 self.provider.max_retries = v;
+            }
+        }
+        if let Some(r) = layer.routing {
+            if let Some(v) = r.default {
+                self.routing.default = Some(v);
+            }
+            if let Some(v) = r.planning {
+                self.routing.planning = Some(v);
+            }
+            if let Some(v) = r.review {
+                self.routing.review = Some(v);
+            }
+            if let Some(v) = r.coding {
+                self.routing.coding = Some(v);
+            }
+            if let Some(v) = r.fast {
+                self.routing.fast = Some(v);
+            }
+            if let Some(v) = r.fallback {
+                self.routing.fallback = Some(v);
+            }
+        }
+        if let Some(m) = layer.mcp {
+            if let Some(v) = m.enabled {
+                self.mcp.enabled = v;
+            }
+            if let Some(v) = m.default_timeout_secs {
+                self.mcp.default_timeout_secs = v;
+            }
+            if let Some(v) = m.max_output_bytes {
+                self.mcp.max_output_bytes = v;
+            }
+            for (name, srv) in m.servers {
+                self.mcp.servers.insert(name, srv);
             }
         }
         if let Some(c) = layer.context {
@@ -579,6 +860,9 @@ impl OrnessConfig {
             }
             if let Some(v) = a.max_total_tokens {
                 self.agent.max_total_tokens = v;
+            }
+            if let Some(v) = a.max_repair_attempts {
+                self.agent.max_repair_attempts = v;
             }
         }
         if let Some(t) = layer.terminal {
@@ -653,6 +937,22 @@ impl OrnessConfig {
         {
             self.provider.ollama_url = v;
         }
+        if let Ok(v) = env::var("ORNESS_OPENAI_URL")
+            && !v.trim().is_empty()
+        {
+            self.provider.openai_url = Some(v);
+        }
+        if let Ok(v) = env::var("ORNESS_API_KEY")
+            && !v.trim().is_empty()
+        {
+            self.provider.api_key = Some(v);
+        }
+        if let Ok(v) = env::var("ORNESS_NO_MCP") {
+            let trimmed = v.trim().to_ascii_lowercase();
+            if matches!(trimmed.as_str(), "1" | "true" | "yes") {
+                self.mcp.enabled = false;
+            }
+        }
         if let Ok(v) = env::var("ORNESS_CONTEXT_WINDOW")
             && !v.trim().is_empty()
         {
@@ -723,6 +1023,17 @@ impl OrnessConfig {
                 parsed_url.scheme()
             )));
         }
+        if let Some(openai_url) = &self.provider.openai_url {
+            let parsed_openai = Url::parse(openai_url).map_err(|e| {
+                OrnessError::Config(format!("invalid provider.openai_url '{openai_url}': {e}"))
+            })?;
+            if !matches!(parsed_openai.scheme(), "http" | "https") {
+                return Err(OrnessError::Config(format!(
+                    "provider.openai_url must use http or https scheme, got '{}'",
+                    parsed_openai.scheme()
+                )));
+            }
+        }
         if self.provider.connect_timeout_secs == 0 {
             return Err(OrnessError::Config(
                 "provider.connect_timeout_secs must be greater than 0".to_string(),
@@ -733,6 +1044,8 @@ impl OrnessConfig {
                 "provider.request_timeout_secs must be greater than 0".to_string(),
             ));
         }
+        self.routing.validate()?;
+        self.mcp.validate()?;
         self.context.validate()?;
         self.generation.validate()?;
         self.agent.validate()?;
@@ -753,15 +1066,34 @@ impl OrnessConfig {
         Ok(())
     }
 
-    /// Serializes the active configuration as pretty-printed TOML.
+    /// Returns a clone with sensitive credentials (`provider.api_key`, `provider.extra_headers`,
+    /// and `mcp.servers.*.env` values) masked for safe terminal or log display.
+    pub fn redacted_for_display(&self) -> Self {
+        let mut copy = self.clone();
+        if copy.provider.api_key.is_some() {
+            copy.provider.api_key = Some("[REDACTED]".to_string());
+        }
+        for val in copy.provider.extra_headers.values_mut() {
+            *val = "[REDACTED]".to_string();
+        }
+        for srv in copy.mcp.servers.values_mut() {
+            for val in srv.env.values_mut() {
+                *val = "[REDACTED]".to_string();
+            }
+        }
+        copy
+    }
+
+    /// Serializes the active configuration as pretty-printed TOML with secrets redacted.
     pub fn to_toml_pretty(&self) -> Result<String> {
-        toml::to_string_pretty(self)
+        let safe = self.redacted_for_display();
+        toml::to_string_pretty(&safe)
             .map_err(|e| OrnessError::Config(format!("failed to serialize config: {e}")))
     }
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 5)
+        r#"# ORNESS configuration (Phase 6)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -771,12 +1103,36 @@ stream = true
 show_thinking = true
 
 [provider]
-kind = "ollama" # ollama | mock (llamacpp, lmstudio, vllm, openai-compatible scheduled for Phase 6)
+kind = "ollama" # ollama | llamacpp | lmstudio | vllm | openai-compatible | mock
 ollama_url = "http://127.0.0.1:11434"
+# Optional OpenAI-compatible base URL (defaults: llamacpp :8080/v1, lmstudio :1234/v1, vllm/openai-compatible :8000/v1)
+# openai_url = "http://127.0.0.1:8080/v1"
+# Optional API key (prefer ORNESS_API_KEY env var rather than committing secrets to TOML)
+# api_key = ""
 keep_alive = "5m"
 connect_timeout_secs = 5
 request_timeout_secs = 180
 max_retries = 2
+
+[routing]
+# Explicit deterministic model routing by task role (never pulls models automatically)
+# default = "nim-2-coder"
+# planning = "nim-3-coder"
+# review = "nim-3-coder"
+# coding = "nim-2-coder"
+# fast = "nim-2-coder"
+# fallback = "nim-2-coder"
+
+[mcp]
+enabled = true
+default_timeout_secs = 30
+max_output_bytes = 6144
+# Example external MCP stdio server (invoked only after explicit approval by default):
+# [mcp.servers.filesystem]
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
+# enabled = true
+# require_approval = true
 
 [context]
 context_window = 4096
@@ -804,6 +1160,7 @@ max_malformed_retries = 2
 max_repeated_actions = 2
 max_tool_output_bytes = 6144
 max_total_tokens = 24576
+max_repair_attempts = 3
 
 [terminal]
 default_timeout_secs = 30

@@ -19,6 +19,7 @@ ignore.workspace = true
 orness-context = { path = "../orness-context" }
 orness-core = { path = "../orness-core" }
 orness-git = { path = "../orness-git" }
+orness-mcp = { path = "../orness-mcp" }
 orness-security = { path = "../orness-security" }
 orness-terminal = { path = "../orness-terminal" }
 serde.workspace = true

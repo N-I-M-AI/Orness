@@ -92,6 +92,9 @@ pub enum OrnessError {
     #[error("memory storage error: {0}")]
     Memory(String),
 
+    #[error("MCP server '{server}' error: {message}")]
+    Mcp { server: String, message: String },
+
     #[error("I/O error at {path}: {source}")]
     Io {
         path: PathBuf,

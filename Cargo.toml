@@ -8,6 +8,7 @@ members = [
     "crates/orness-git",
     "crates/orness-context",
     "crates/orness-memory",
+    "crates/orness-mcp",
     "crates/orness-tools",
     "crates/orness-agent",
     "crates/orness-tui",

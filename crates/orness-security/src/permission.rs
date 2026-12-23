@@ -285,6 +285,12 @@ impl PermissionPolicy {
             PermissionMode::WorkspaceAuto => {
                 if req.destructive {
                     PolicyCheck::RequiresApproval
+                } else if req.session_scope.starts_with("mcp-gated:") {
+                    if state.session_grants.contains(&req.session_scope) {
+                        PolicyCheck::Allowed { via_session: true }
+                    } else {
+                        PolicyCheck::RequiresApproval
+                    }
                 } else {
                     PolicyCheck::Allowed { via_session: false }
                 }
