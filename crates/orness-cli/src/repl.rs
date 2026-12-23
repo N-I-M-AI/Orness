@@ -4,19 +4,21 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use orness_core::{
-    ChatMessage, CompletionMeta, InferenceProvider, ModelProfileRegistry, OrnessError, Result,
-    StreamEvent,
+    ChatMessage, CompletionMeta, InferenceProvider, ModelProfileRegistry, OrnessError,
+    PermissionMode, Result, StreamEvent, ToolAccess,
 };
-use orness_tools::ToolRegistry;
-use tokio::sync::mpsc;
+use orness_git::{GitClient, GitDiffRequest};
+use orness_tools::{ToolRegistry, WorkspacePolicy};
+use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent_runner::run_agent_turn;
+use crate::approval::TerminalApprovalHandler;
 use crate::diagnostics_cmd::{run_models, run_profiles};
 use crate::session::ChatSession;
 use crate::theme::{Theme, detect_git_branch, wordmark};
 
-/// Runs a single prompt turn (streaming chat or Phase 2 read-only agent loop) with Ctrl-C cancel.
+/// Runs a single prompt turn (streaming chat or Phase 3 agent loop) with Ctrl-C cancel.
 pub async fn execute_single_prompt(
     provider: Arc<dyn InferenceProvider>,
     session: &mut ChatSession,
@@ -31,8 +33,9 @@ pub async fn execute_single_prompt(
         }
     });
 
+    let approval_handler = Arc::new(TerminalApprovalHandler::from_stdin(theme));
     let result = if session.agent_mode {
-        run_agent_turn(provider, session, prompt, cancel, theme).await
+        run_agent_turn(provider, session, prompt, approval_handler, cancel, theme).await
     } else {
         run_turn(provider, session, prompt, cancel, theme).await
     };
@@ -40,7 +43,7 @@ pub async fn execute_single_prompt(
     result
 }
 
-/// Runs the interactive terminal REPL (Phase 1 chat + Phase 2 read-only agent mode).
+/// Runs the interactive terminal REPL (chat + Phase 3 editing/execution agent mode).
 pub async fn run_interactive(
     provider: Arc<dyn InferenceProvider>,
     registry: &ModelProfileRegistry,
@@ -48,12 +51,12 @@ pub async fn run_interactive(
     cwd: &Path,
     theme: Theme,
 ) -> Result<()> {
-    let tool_count = ToolRegistry::with_readonly_defaults().list().len();
+    let tool_count = ToolRegistry::with_phase3_defaults().list().len();
     println!("{}", wordmark(theme));
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 2 (Agent Engine · Read-Only Tools)"),
+        theme.muted("v0.1.0 · Phase 3 (Editing, Permissions, Terminal & Git)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -64,7 +67,7 @@ pub async fn run_interactive(
     println!(
         "{}",
         theme.muted(&format!(
-            "model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count} read-only · branch: {branch}",
+            "model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count} · branch: {branch}",
             session.backend_model,
             session.profile.id,
             session.budget.context_window,
@@ -120,7 +123,8 @@ pub async fn run_interactive(
     );
     println!();
 
-    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<Option<String>>();
+    let (line_tx, line_rx) = mpsc::unbounded_channel::<Option<String>>();
+    let shared_line_rx = Arc::new(Mutex::new(line_rx));
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut reader = stdin.lock();
@@ -155,17 +159,23 @@ pub async fn run_interactive(
         print!("{} ", theme.violet(prompt_label));
         let _ = io::stdout().flush();
 
-        let incoming = tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                if pending_exit_on_ctrl_c {
-                    println!("\n{}", theme.muted("Bye."));
-                    break;
+        let incoming = {
+            let rx_clone = Arc::clone(&shared_line_rx);
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    if pending_exit_on_ctrl_c {
+                        println!("\n{}", theme.muted("Bye."));
+                        break;
+                    }
+                    pending_exit_on_ctrl_c = true;
+                    println!("\n{}", theme.muted("Press Ctrl-C again or type /exit to quit."));
+                    continue;
                 }
-                pending_exit_on_ctrl_c = true;
-                println!("\n{}", theme.muted("Press Ctrl-C again or type /exit to quit."));
-                continue;
+                msg = async move {
+                    let mut guard = rx_clone.lock().await;
+                    guard.recv().await
+                } => msg,
             }
-            msg = line_rx.recv() => msg,
         };
 
         let Some(Some(raw)) = incoming else {
@@ -179,9 +189,15 @@ pub async fn run_interactive(
         }
 
         if input.starts_with('/') {
-            let should_exit =
-                handle_slash_command(input, Arc::clone(&provider), registry, session, theme)
-                    .await?;
+            let should_exit = handle_slash_command(
+                input,
+                Arc::clone(&provider),
+                registry,
+                session,
+                Arc::clone(&shared_line_rx),
+                theme,
+            )
+            .await?;
             if should_exit {
                 break;
             }
@@ -191,6 +207,10 @@ pub async fn run_interactive(
         let cancel = CancellationToken::new();
         let turn_cancel = cancel.clone();
         let turn_provider = Arc::clone(&provider);
+        let turn_approval = Arc::new(TerminalApprovalHandler::from_channel(
+            Arc::clone(&shared_line_rx),
+            theme,
+        ));
         let mut turn_session = session.clone();
         let prompt = input.to_string();
 
@@ -200,6 +220,7 @@ pub async fn run_interactive(
                     turn_provider,
                     &mut turn_session,
                     &prompt,
+                    turn_approval,
                     turn_cancel,
                     theme,
                 )
@@ -386,6 +407,7 @@ async fn handle_slash_command(
     provider: Arc<dyn InferenceProvider>,
     registry: &ModelProfileRegistry,
     session: &mut ChatSession,
+    shared_line_rx: Arc<Mutex<mpsc::UnboundedReceiver<Option<String>>>>,
     theme: Theme,
 ) -> Result<bool> {
     let mut parts = input.split_whitespace();
@@ -398,34 +420,192 @@ async fn handle_slash_command(
             return Ok(true);
         }
         "/help" => {
-            println!("{}", theme.violet("ORNESS Commands (Phase 1 & Phase 2)"));
-            println!("  /help             Show this command list");
-            println!("  /agent [on|off]   Toggle interactive read-only agent mode");
-            println!("  /agent <prompt>   Run a single bounded read-only agent task");
-            println!("  /tools            List registered Phase 2 read-only tools");
-            println!("  /model <name>     Switch active model and profile");
-            println!("  /models           List models installed on the provider");
-            println!("  /profile          Show active model profile details");
-            println!("  /context          Show context window allocation and usage");
-            println!("  /status           Show session statistics, agent & provider info");
-            println!("  /settings         Show active generation and agent parameters");
-            println!("  /clear            Clear conversation history");
-            println!("  /exit             Quit ORNESS");
+            println!("{}", theme.violet("ORNESS Commands (Phase 1–3)"));
+            println!("  /help                           Show this command list");
+            println!("  /agent [on|off|<prompt>]        Toggle or invoke bounded agent mode");
+            println!("  /tools                          List Phase 3 tools with access classes");
+            println!("  /permissions [mode|reset]       View or switch permission mode");
+            println!("  /diff [session|staged]          Show session edit diffs or Git diff");
+            println!("  /undo                           Revert the most recent in-session edit");
+            println!("  /model <name>                   Switch active model and profile");
+            println!("  /models                         List models installed on the provider");
+            println!("  /profile                        Show active model profile details");
+            println!("  /context                        Show context window allocation and usage");
+            println!("  /status                         Show session statistics, agent & provider");
+            println!(
+                "  /settings                       Show generation, agent & terminal settings"
+            );
+            println!("  /clear                          Clear conversation history");
+            println!("  /exit                           Quit ORNESS");
             println!();
             println!(
                 "{}",
                 theme.muted(
-                    "Roadmap commands (/permissions, /diff, /undo in Phase 3; /memory, /compact, /resume in Phase 4; /plan, /review in Phase 6)."
+                    "Roadmap commands (/memory, /compact, /resume in Phase 4; /plan, /review in Phase 6)."
                 )
             );
         }
         "/tools" => {
-            let registry = ToolRegistry::with_readonly_defaults();
-            println!("{}", theme.violet("Registered Read-Only Tools (Phase 2)"));
-            for tool in registry.list() {
-                println!("  {:<16} {}", theme.text(tool.name()), tool.description());
+            let tool_reg = ToolRegistry::with_phase3_defaults();
+            let mode = session.permission_mode;
+            println!(
+                "{}",
+                theme.violet(&format!(
+                    "Registered Tools ({} total · mode: {mode})",
+                    tool_reg.list().len()
+                ))
+            );
+            for tool in tool_reg.list() {
+                let access = tool.access();
+                let status = match (access, mode) {
+                    (ToolAccess::ReadOnly, _) => theme.ok("allowed"),
+                    (_, PermissionMode::ReadOnly) => {
+                        if matches!(tool.name(), "git_branch" | "git_checkpoint") {
+                            theme.warn("list-only")
+                        } else {
+                            theme.err("denied")
+                        }
+                    }
+                    (_, PermissionMode::Review) => theme.warn("approval"),
+                    (_, PermissionMode::WorkspaceAuto) => theme.ok("auto*"),
+                };
+                println!(
+                    "  {:<16} [{:<9}] {:<10} {}",
+                    theme.text(tool.name()),
+                    access,
+                    status,
+                    tool.description()
+                );
+            }
+            if mode == PermissionMode::WorkspaceAuto {
+                println!(
+                    "{}",
+                    theme.muted("  * destructive actions still require explicit approval")
+                );
             }
         }
+        "/permissions" => match arg {
+            None => {
+                let grants = session.permission_policy.session_grants();
+                println!("{}", theme.violet("Permission Policy"));
+                println!("  mode:           {}", session.permission_mode);
+                println!(
+                    "  session grants: {}",
+                    if grants.is_empty() {
+                        "none".to_string()
+                    } else {
+                        grants.join(", ")
+                    }
+                );
+                println!(
+                    "  enforcement:    {}",
+                    theme.muted("application-layer only (no OS-level sandboxing)")
+                );
+            }
+            Some("reset") | Some("clear") => {
+                session.permission_policy.clear_session_grants();
+                println!("{}", theme.ok("Cleared cached session approvals."));
+            }
+            Some(raw_mode) => match raw_mode.parse::<PermissionMode>() {
+                Ok(mode) => {
+                    session.set_permission_mode(mode);
+                    println!("{} Permission mode set to '{}'.", theme.ok("[ OK ]"), mode);
+                }
+                Err(err) => {
+                    println!("{} {err}", theme.err("[error]"));
+                }
+            },
+        },
+        "/diff" => {
+            let scope = arg.unwrap_or("all");
+            if matches!(scope, "all" | "session") {
+                let session_diff = session
+                    .undo_history
+                    .lock()
+                    .map(|h| h.combined_diff())
+                    .unwrap_or_default();
+                if !session_diff.is_empty() {
+                    println!("{}", theme.violet("In-Session Edit Diffs"));
+                    print_colored_diff(&session_diff, theme);
+                } else if scope == "session" {
+                    println!("{}", theme.muted("No in-session edits recorded."));
+                }
+            }
+            if matches!(scope, "all" | "staged") {
+                let staged = scope == "staged";
+                match WorkspacePolicy::new(&session.workspace_root) {
+                    Ok(policy) => {
+                        let client =
+                            GitClient::new(Arc::new(policy), Arc::clone(&session.redactor));
+                        match client
+                            .diff(
+                                &GitDiffRequest {
+                                    staged,
+                                    ..Default::default()
+                                },
+                                CancellationToken::new(),
+                            )
+                            .await
+                        {
+                            Ok(out) => {
+                                if !out.diff.trim().is_empty() {
+                                    println!(
+                                        "{}",
+                                        theme.violet(if staged {
+                                            "Git Diff (staged)"
+                                        } else {
+                                            "Git Diff (working tree)"
+                                        })
+                                    );
+                                    print_colored_diff(&out.diff, theme);
+                                } else {
+                                    println!(
+                                        "{}",
+                                        theme.muted(if staged {
+                                            "No staged Git changes."
+                                        } else {
+                                            "No working tree Git diff."
+                                        })
+                                    );
+                                }
+                            }
+                            Err(_) if scope == "all" => {
+                                println!("{}", theme.muted("(workspace is not a Git repository)"));
+                            }
+                            Err(err) => {
+                                println!("{} {err}", theme.warn("[warn]"));
+                            }
+                        }
+                    }
+                    Err(err) => println!("{} {err}", theme.err("[error]")),
+                }
+            }
+        }
+        "/undo" => match WorkspacePolicy::new(&session.workspace_root) {
+            Ok(policy) => {
+                let outcome = session
+                    .undo_history
+                    .lock()
+                    .map_err(|_| {
+                        OrnessError::InvalidArgument("undo history lock poisoned".to_string())
+                    })
+                    .and_then(|mut h| h.undo_last(&policy));
+                match outcome {
+                    Ok(u) => {
+                        println!(
+                            "{} Undid #{} ({} {}): {}",
+                            theme.ok("[ OK ]"),
+                            u.record_id,
+                            u.operation,
+                            u.path,
+                            u.restored
+                        );
+                    }
+                    Err(err) => println!("{} {err}", theme.warn("[warn]")),
+                }
+            }
+            Err(err) => println!("{} {err}", theme.err("[error]")),
+        },
         "/agent" => {
             let rest = input.strip_prefix("/agent").unwrap_or("").trim();
             match rest {
@@ -435,7 +615,7 @@ async fn handle_slash_command(
                         "{} Agent mode is now {}.",
                         theme.ok("[ OK ]"),
                         if session.agent_mode {
-                            "ON (read-only tools)"
+                            "ON"
                         } else {
                             "OFF (chat)"
                         }
@@ -443,10 +623,7 @@ async fn handle_slash_command(
                 }
                 "on" => {
                     session.agent_mode = true;
-                    println!(
-                        "{} Agent mode is now ON (read-only tools).",
-                        theme.ok("[ OK ]")
-                    );
+                    println!("{} Agent mode is now ON.", theme.ok("[ OK ]"));
                 }
                 "off" => {
                     session.agent_mode = false;
@@ -456,6 +633,8 @@ async fn handle_slash_command(
                     let cancel = CancellationToken::new();
                     let turn_cancel = cancel.clone();
                     let turn_provider = Arc::clone(&provider);
+                    let turn_approval =
+                        Arc::new(TerminalApprovalHandler::from_channel(shared_line_rx, theme));
                     let mut turn_session = session.clone();
                     let goal = task_prompt.to_string();
                     let mut task = tokio::spawn(async move {
@@ -463,6 +642,7 @@ async fn handle_slash_command(
                             turn_provider,
                             &mut turn_session,
                             &goal,
+                            turn_approval,
                             turn_cancel,
                             theme,
                         )
@@ -575,8 +755,14 @@ async fn handle_slash_command(
             );
             println!("  mode:       {}", session.permission_mode);
             println!(
-                "  agent_mode: {} (4 read-only tools)",
-                if session.agent_mode { "on" } else { "off" }
+                "  agent_mode: {} ({} tools · undo={})",
+                if session.agent_mode { "on" } else { "off" },
+                ToolRegistry::with_phase3_defaults().list().len(),
+                session
+                    .undo_history
+                    .lock()
+                    .map(|h| h.records().len())
+                    .unwrap_or(0)
             );
             println!("  workspace:  {}", session.workspace_root.display());
             println!("  turns:      {}", session.turn_count);
@@ -622,20 +808,26 @@ async fn handle_slash_command(
                 "  max_tokens_run: {}",
                 session.agent_config.max_total_tokens
             );
+            println!();
+            println!("{}", theme.violet("Terminal Parameters"));
+            println!(
+                "  default_timeout: {}s",
+                session.terminal_config.default_timeout_secs
+            );
+            println!(
+                "  max_timeout:     {}s",
+                session.terminal_config.max_timeout_secs
+            );
+            println!(
+                "  max_output:      {} bytes",
+                session.terminal_config.max_output_bytes
+            );
         }
         "/plan" | "/review" | "/stop" => {
             println!(
                 "{}",
                 theme.muted(&format!(
                     "{cmd} is scheduled for Phase 6 (Planning & review modes)."
-                ))
-            );
-        }
-        "/permissions" | "/diff" | "/undo" => {
-            println!(
-                "{}",
-                theme.muted(&format!(
-                    "{cmd} is scheduled for Phase 3 (Editing, permissions, and Git checkpoints)."
                 ))
             );
         }
@@ -658,4 +850,19 @@ async fn handle_slash_command(
     }
 
     Ok(false)
+}
+
+fn print_colored_diff(diff: &str, theme: Theme) {
+    for line in diff.lines() {
+        let styled = if line.starts_with('+') && !line.starts_with("+++") {
+            theme.ok(line)
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            theme.err(line)
+        } else if line.starts_with("@@") {
+            theme.violet(line)
+        } else {
+            theme.muted(line)
+        };
+        println!("{styled}");
+    }
 }

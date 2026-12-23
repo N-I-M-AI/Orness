@@ -1,17 +1,26 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use orness_agent::AgentResult;
 use orness_core::{
     AgentConfig, ChatMessage, ChatRequest, CompletionMeta, ContextBudget, FinishReason,
-    GenerationParams, InferenceTiming, ModelProfile, PermissionMode, TokenUsage,
+    GenerationParams, InferenceTiming, ModelProfile, PermissionMode, TerminalConfig, TokenUsage,
 };
+use orness_git::GitCheckpoint;
+use orness_security::{PermissionPolicy, SecretRedactor};
+use orness_tools::UndoHistory;
 
-/// Stateful conversation session for streaming chat, read-only agent turns, and context accounting.
+/// Stateful conversation session for streaming chat, Phase 3 agent turns, undo/checkpoints, and context accounting.
 #[derive(Debug, Clone)]
 pub struct ChatSession {
     pub profile: ModelProfile,
     pub backend_model: String,
     pub permission_mode: PermissionMode,
+    pub permission_policy: Arc<PermissionPolicy>,
+    pub undo_history: Arc<Mutex<UndoHistory>>,
+    pub checkpoints: Arc<Mutex<Vec<GitCheckpoint>>>,
+    pub redactor: Arc<SecretRedactor>,
+    pub terminal_config: TerminalConfig,
     pub params: GenerationParams,
     pub budget: ContextBudget,
     pub agent_config: AgentConfig,
@@ -36,6 +45,7 @@ pub struct SessionConfig {
     pub context_budget: ContextBudget,
     pub generation_overrides: GenerationParams,
     pub agent_config: AgentConfig,
+    pub terminal_config: TerminalConfig,
     pub agent_mode: bool,
     pub workspace_root: PathBuf,
     pub show_thinking: bool,
@@ -58,6 +68,11 @@ impl ChatSession {
             profile: cfg.profile,
             backend_model: cfg.backend_model,
             permission_mode: cfg.permission_mode,
+            permission_policy: Arc::new(PermissionPolicy::new(cfg.permission_mode)),
+            undo_history: Arc::new(Mutex::new(UndoHistory::new())),
+            checkpoints: Arc::new(Mutex::new(Vec::new())),
+            redactor: Arc::new(SecretRedactor::new()),
+            terminal_config: cfg.terminal_config,
             params,
             budget: cfg.context_budget,
             agent_config: cfg.agent_config,
@@ -72,6 +87,12 @@ impl ChatSession {
             cumulative_completion_tokens: 0,
             turn_count: 0,
         }
+    }
+
+    /// Updates the session permission mode and underlying [`PermissionPolicy`].
+    pub fn set_permission_mode(&mut self, mode: PermissionMode) {
+        self.permission_mode = mode;
+        self.permission_policy.set_mode(mode);
     }
 
     /// Assembles a [`ChatRequest`] constrained to `budget.input_budget()`, trimming oldest history
@@ -167,7 +188,7 @@ impl ChatSession {
         });
     }
 
-    /// Clears conversation history while keeping model and parameter settings.
+    /// Clears conversation history while keeping model, undo stack, and parameter settings.
     pub fn clear_history(&mut self) {
         self.history.clear();
     }
@@ -215,6 +236,7 @@ mod tests {
             context_budget: ContextBudget::default(),
             generation_overrides: GenerationParams::default(),
             agent_config: AgentConfig::default(),
+            terminal_config: TerminalConfig::default(),
             agent_mode: false,
             workspace_root: PathBuf::from("."),
             show_thinking: true,

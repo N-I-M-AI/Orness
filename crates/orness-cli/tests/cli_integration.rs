@@ -24,6 +24,14 @@ fn cli_mock_doctor_profiles_config_and_single_prompt() -> Result<(), Box<dyn std
     let report: Value = serde_json::from_slice(&doctor.stdout)?;
     assert_eq!(report["healthy"], true);
     assert_eq!(report["provider_health"]["reachable"], true);
+    let check_names: Vec<&str> = report["checks"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|c| c["name"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(check_names.contains(&"agent"));
+    assert!(check_names.contains(&"security"));
+    assert!(check_names.contains(&"terminal"));
+    assert!(check_names.contains(&"git"));
 
     let profiles = Command::new(orness_bin())
         .current_dir(tmp.path())
@@ -265,13 +273,7 @@ async fn cli_agent_native_tool_call_wiremock_end_to_end() -> Result<(), Box<dyn 
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .and(body_partial_json(json!({
-            "model": "hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M",
-            "tools": [
-                { "type": "function", "function": { "name": "find_files" } },
-                { "type": "function", "function": { "name": "list_directory" } },
-                { "type": "function", "function": { "name": "read_file" } },
-                { "type": "function", "function": { "name": "search_code" } }
-            ]
+            "model": "hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M"
         })))
         .respond_with(ResponseTemplate::new(200).set_body_raw(step1, "application/x-ndjson"))
         .up_to_n_times(1)
@@ -323,6 +325,26 @@ async fn cli_agent_native_tool_call_wiremock_end_to_end() -> Result<(), Box<dyn 
         .filter_map(|r| serde_json::from_slice(&r.body).ok())
         .collect();
     assert_eq!(chat_reqs.len(), 2);
+    let advertised: Vec<&str> = chat_reqs[0]["tools"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    for expected in [
+        "search_code",
+        "read_file",
+        "edit_file",
+        "run_command",
+        "git_status",
+    ] {
+        assert!(
+            advertised.contains(&expected),
+            "expected tool '{expected}' in advertised tools: {advertised:?}"
+        );
+    }
     let has_tool_msg = chat_reqs[1]["messages"]
         .as_array()
         .is_some_and(|msgs| msgs.iter().any(|m| m["role"] == "tool"));
@@ -355,5 +377,284 @@ fn cli_agent_mock_readonly_smoke() -> Result<(), Box<dyn std::error::Error>> {
     let stderr = String::from_utf8(out.stderr)?;
     assert!(stdout.contains("[MOCK]"));
     assert!(stderr.contains("agent completed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_phase3_workspace_auto_edits_file_and_runs_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ws = tempfile::tempdir()?;
+    std::fs::write(ws.path().join("hello.txt"), "old value\n")?;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [{ "name": "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let step1 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"edit_file\\\",\\\"arguments\\\":{\\\"path\\\":\\\"hello.txt\\\",\\\"old_text\\\":\\\"old value\\\",\\\"new_text\\\":\\\"new value\\\"}}</tool_call>\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":60,\"eval_count\":20}\n"
+    );
+    let step2 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"run_command\\\",\\\"arguments\\\":{\\\"command\\\":\\\"cat hello.txt\\\"}}</tool_call>\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":90,\"eval_count\":16}\n"
+    );
+    let step3 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Updated hello.txt to new value and verified via command.\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":110,\"eval_count\":12}\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(step1, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(step2, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(step3, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let url = server.uri();
+    let ws_path = ws.path().to_path_buf();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(orness_bin())
+            .args([
+                "--ollama-url",
+                &url,
+                "--model",
+                "nim-2-coder",
+                "--agent",
+                "--permission-mode",
+                "workspace-auto",
+                "--workspace",
+                &ws_path.display().to_string(),
+                "--no-color",
+                "Update hello.txt",
+            ])
+            .output()
+    })
+    .await??;
+
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("hello.txt"))?,
+        "new value\n"
+    );
+    let stderr = String::from_utf8(out.stderr)?;
+    assert!(stderr.contains("[diff] hello.txt"));
+    assert!(stderr.contains("[cmd] $ cat hello.txt"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_phase3_review_mode_interactive_deny_and_approve()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (stdin_choice, expected_content, expect_approved) in
+        [("n\n", "alpha\n", false), ("y\n", "beta\n", true)]
+    {
+        let ws = tempfile::tempdir()?;
+        std::fs::write(ws.path().join("note.txt"), "alpha\n")?;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/tags"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "models": [{ "name": "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M" }]
+            })))
+            .mount(&server)
+            .await;
+
+        let step1 = concat!(
+            "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"edit_file\\\",\\\"arguments\\\":{\\\"path\\\":\\\"note.txt\\\",\\\"old_text\\\":\\\"alpha\\\",\\\"new_text\\\":\\\"beta\\\"}}</tool_call>\"},\"done\":false}\n",
+            "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":50,\"eval_count\":16}\n"
+        );
+        let step2 = concat!(
+            "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Done.\"},\"done\":false}\n",
+            "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":70,\"eval_count\":5}\n"
+        );
+
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(step1, "application/x-ndjson"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/chat"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(step2, "application/x-ndjson"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+
+        let url = server.uri();
+        let ws_path = ws.path().to_path_buf();
+        let choice = stdin_choice.to_string();
+        let out = tokio::task::spawn_blocking(move || -> std::io::Result<std::process::Output> {
+            let mut child = Command::new(orness_bin())
+                .args([
+                    "--ollama-url",
+                    &url,
+                    "--model",
+                    "nim-2-coder",
+                    "--agent",
+                    "--permission-mode",
+                    "review",
+                    "--workspace",
+                    &ws_path.display().to_string(),
+                    "--no-color",
+                    "Change alpha to beta",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(choice.as_bytes())?;
+            }
+            child.wait_with_output()
+        })
+        .await??;
+
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("note.txt"))?,
+            expected_content
+        );
+        let stderr = String::from_utf8(out.stderr)?;
+        assert!(stderr.contains("[APPROVAL REQUIRED]"));
+        assert!(stderr.contains("-alpha"));
+        assert!(stderr.contains("+beta"));
+        if expect_approved {
+            assert!(stderr.contains("[approval:allow_once]"));
+        } else {
+            assert!(stderr.contains("[approval:deny]"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_phase3_readonly_blocks_edit_file() -> Result<(), Box<dyn std::error::Error>> {
+    let ws = tempfile::tempdir()?;
+    std::fs::write(ws.path().join("guard.txt"), "keep\n")?;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [{ "name": "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let step1 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"edit_file\\\",\\\"arguments\\\":{\\\"path\\\":\\\"guard.txt\\\",\\\"old_text\\\":\\\"keep\\\",\\\"new_text\\\":\\\"changed\\\"}}</tool_call>\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":50,\"eval_count\":16}\n"
+    );
+    let step2 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Blocked by read-only mode.\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":70,\"eval_count\":8}\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(step1, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(step2, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let url = server.uri();
+    let ws_path = ws.path().to_path_buf();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(orness_bin())
+            .args([
+                "--ollama-url",
+                &url,
+                "--model",
+                "nim-2-coder",
+                "--agent",
+                "--permission-mode",
+                "read-only",
+                "--workspace",
+                &ws_path.display().to_string(),
+                "--no-color",
+                "Modify guard.txt",
+            ])
+            .output()
+    })
+    .await??;
+
+    assert!(out.status.success());
+    assert_eq!(
+        std::fs::read_to_string(ws.path().join("guard.txt"))?,
+        "keep\n"
+    );
+    let stderr = String::from_utf8(out.stderr)?;
+    assert!(stderr.contains("permission_denied"));
+    Ok(())
+}
+
+#[test]
+fn cli_phase3_repl_slash_commands() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws = tempfile::tempdir()?;
+    let mut child = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args(["--provider", "mock", "--no-color"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(
+            b"/tools\n/permissions\n/permissions workspace-auto\n/diff\n/undo\n/exit\n",
+        )?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout)?;
+    assert!(stdout.contains("Registered Tools (14 total"));
+    assert!(stdout.contains("edit_file"));
+    assert!(stdout.contains("run_command"));
+    assert!(stdout.contains("git_checkpoint"));
+    assert!(stdout.contains("Permission mode set to 'workspace-auto'"));
+    assert!(stdout.contains("application-layer only"));
+    assert!(stdout.contains("no in-session edits available to undo"));
     Ok(())
 }

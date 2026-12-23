@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use orness_agent::{AgentEngine, AgentEvent, AgentRunConfig};
 use orness_core::{InferenceProvider, Result};
+use orness_security::{ApprovalHandler, redact_secrets};
 use orness_tools::{ToolContext, ToolLimits, ToolRegistry, WorkspacePolicy};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -10,22 +11,28 @@ use tokio_util::sync::CancellationToken;
 use crate::session::ChatSession;
 use crate::theme::Theme;
 
-/// Executes a bounded Phase 2 read-only agent turn with observable progress on stderr
-/// and the grounded final answer on stdout.
+/// Executes a bounded Phase 3 agent turn with permission gating, approval prompts,
+/// observable progress/diff/command telemetry on stderr, and the grounded final answer on stdout.
 pub async fn run_agent_turn(
     provider: Arc<dyn InferenceProvider>,
     session: &mut ChatSession,
     goal: &str,
+    approval_handler: Arc<dyn ApprovalHandler>,
     cancel: CancellationToken,
     theme: Theme,
 ) -> Result<()> {
     let policy = Arc::new(WorkspacePolicy::new(&session.workspace_root)?);
-    let tool_ctx = ToolContext {
+    let tool_ctx = ToolContext::new(
         policy,
-        limits: ToolLimits::from_agent_config(&session.agent_config),
-        permission_mode: session.permission_mode,
-    };
-    let registry = Arc::new(ToolRegistry::with_readonly_defaults());
+        ToolLimits::from_agent_config(&session.agent_config),
+        Arc::clone(&session.permission_policy),
+        approval_handler,
+        Arc::clone(&session.redactor),
+        Arc::clone(&session.undo_history),
+        session.terminal_config.clone(),
+        Arc::clone(&session.checkpoints),
+    );
+    let registry = Arc::new(ToolRegistry::with_phase3_defaults());
     let engine = AgentEngine::new(provider, registry, tool_ctx);
 
     let run_cfg = AgentRunConfig {
@@ -84,13 +91,58 @@ pub async fn run_agent_turn(
                         let _ = writeln!(stderr, "{}", theme.muted("\n</think>"));
                         in_thinking = false;
                     }
+                    let safe_args = redact_secrets(&call.arguments.to_string());
                     let _ = writeln!(
                         stderr,
                         "{} {} {} {}",
                         theme.violet("▸"),
                         theme.text(&call.name),
-                        theme.muted(&call.arguments.to_string()),
+                        theme.muted(&safe_args),
                         theme.muted(&format!("({origin:?})"))
+                    );
+                }
+                AgentEvent::ApprovalDecided {
+                    tool_name,
+                    decision,
+                    ..
+                } => {
+                    let _ = writeln!(
+                        stderr,
+                        "  {}",
+                        theme.muted(&format!("[approval:{decision}] {tool_name}"))
+                    );
+                }
+                AgentEvent::DiffPreview {
+                    path,
+                    additions,
+                    deletions,
+                    ..
+                } => {
+                    let _ = writeln!(
+                        stderr,
+                        "  {}",
+                        theme.muted(&format!("[diff] {path} (+{additions} -{deletions})"))
+                    );
+                }
+                AgentEvent::CommandExecuted {
+                    command,
+                    cwd,
+                    exit_code,
+                    duration_ms,
+                    truncated,
+                    ..
+                } => {
+                    let exit = exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "signal".to_string());
+                    let trunc = if truncated { " · truncated" } else { "" };
+                    let _ = writeln!(
+                        stderr,
+                        "  {}",
+                        theme.muted(&format!(
+                            "[cmd] $ {} (cwd={cwd}, exit={exit}, {duration_ms}ms{trunc})",
+                            redact_secrets(&command)
+                        ))
                     );
                 }
                 AgentEvent::ToolCallCompleted {
@@ -109,7 +161,8 @@ pub async fn run_agent_turn(
                     let trunc_tag = if truncated { " · truncated" } else { "" };
                     let _ = writeln!(
                         stderr,
-                        "  {badge} {tool_name}: {summary} · {duration_ms}ms{trunc_tag}"
+                        "  {badge} {tool_name}: {} · {duration_ms}ms{trunc_tag}",
+                        redact_secrets(&summary)
                     );
                 }
                 AgentEvent::RecoveryTriggered { kind, message, .. } => {
@@ -120,7 +173,7 @@ pub async fn run_agent_turn(
                     let _ = writeln!(
                         stderr,
                         "{}",
-                        theme.warn(&format!("  [recovery:{kind}] {message}"))
+                        theme.warn(&format!("  [recovery:{kind}] {}", redact_secrets(&message)))
                     );
                 }
                 AgentEvent::ContextTrimmed {
@@ -134,7 +187,8 @@ pub async fn run_agent_turn(
                         ))
                     );
                 }
-                AgentEvent::StateChanged { .. }
+                AgentEvent::ApprovalRequested { .. }
+                | AgentEvent::StateChanged { .. }
                 | AgentEvent::ThinkingDelta { .. }
                 | AgentEvent::AssistantDelta { .. }
                 | AgentEvent::StepCompleted { .. }
