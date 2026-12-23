@@ -165,8 +165,7 @@ impl OllamaProvider {
                         let delay_ms = 200_u64.saturating_mul(1_u64 << attempt.min(4));
                         warn!(
                             attempt = attempt + 1,
-                            delay_ms,
-                            "retrying transient Ollama connection error"
+                            delay_ms, "retrying transient Ollama connection error"
                         );
                         tokio::select! {
                             _ = cancel.cancelled() => return Err(OrnessError::Cancelled),
@@ -336,10 +335,7 @@ impl InferenceProvider for OllamaProvider {
                     message: format!("invalid /api/show JSON: {e}"),
                 })?;
 
-        let context_length = payload
-            .model_info
-            .as_ref()
-            .and_then(extract_context_length);
+        let context_length = payload.model_info.as_ref().and_then(extract_context_length);
 
         Ok(ModelInfo {
             name: model.to_string(),
@@ -472,7 +468,6 @@ impl InferenceProvider for OllamaProvider {
                     {
                         Ok(done) => {
                             if done {
-                                saw_done = true;
                                 return;
                             }
                         }
@@ -571,7 +566,10 @@ async fn process_ndjson_line(
     if let Some(msg) = frame.message {
         if let Some(thinking) = msg.thinking
             && !thinking.is_empty()
-            && tx.send(Ok(StreamEvent::ThinkingDelta(thinking))).await.is_err()
+            && tx
+                .send(Ok(StreamEvent::ThinkingDelta(thinking)))
+                .await
+                .is_err()
         {
             return Err(());
         }
@@ -595,7 +593,11 @@ async fn process_ndjson_line(
                 .into_iter()
                 .map(normalize_tool_call)
                 .collect::<Vec<_>>();
-            if tx.send(Ok(StreamEvent::ToolCalls(normalized))).await.is_err() {
+            if tx
+                .send(Ok(StreamEvent::ToolCalls(normalized)))
+                .await
+                .is_err()
+            {
                 return Err(());
             }
         }

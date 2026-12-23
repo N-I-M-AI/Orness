@@ -454,7 +454,7 @@ impl ModelProfileRegistry {
 
         if let Some(found) = installed.iter().find(|m| {
             let name_lc = m.name.to_ascii_lowercase();
-            name_lc == tag_lc || alias_lcs.iter().any(|a| *a == name_lc)
+            name_lc == tag_lc || alias_lcs.contains(&name_lc)
         }) {
             return ResolvedModel {
                 profile_id: profile.id.clone(),
@@ -484,8 +484,7 @@ impl ModelProfileRegistry {
         }
 
         let is_alias_of_profile = profile.id != "generic-local"
-            && (req_lc == profile.id.to_ascii_lowercase()
-                || alias_lcs.iter().any(|a| *a == req_lc));
+            && (req_lc == profile.id.to_ascii_lowercase() || alias_lcs.contains(&req_lc));
         let backend_model = if is_alias_of_profile {
             profile.default_ollama_tag.clone()
         } else {
@@ -519,7 +518,8 @@ fn unreachable_fallback() -> &'static ModelProfile {
         prompt_format: PromptTemplateFormat::Generic,
         tool_call_protocol: ToolCallProtocol::TextStructured,
         supports_thinking: false,
-        default_system_prompt: "You are ORNESS, a local software engineering assistant.".to_string(),
+        default_system_prompt: "You are ORNESS, a local software engineering assistant."
+            .to_string(),
         default_params: GenerationParams::default(),
         hardware: HardwareRequirement {
             estimated_weights_gb: 4.0,

@@ -81,7 +81,7 @@ fn longest_suffix_matching_prefix(haystack: &str, tag: &str) -> usize {
     let h_bytes = haystack.as_bytes();
     let t_bytes = tag.as_bytes();
     for len in (1..=max_len).rev() {
-        if &h_bytes[h_bytes.len() - len..] == &t_bytes[..len] {
+        if h_bytes[h_bytes.len() - len..] == t_bytes[..len] {
             return len;
         }
     }

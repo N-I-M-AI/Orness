@@ -1,0 +1,143 @@
+mod cli;
+mod diagnostics_cmd;
+mod logging;
+mod repl;
+mod session;
+mod theme;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use cli::{Cli, Command, ConfigCommand};
+use diagnostics_cmd::{
+    run_config_init, run_config_paths, run_config_show, run_doctor, run_models, run_profiles,
+};
+use orness_core::{ConfigLoadOptions, ModelProfileRegistry, OrnessConfig, PermissionMode, Result};
+use orness_providers::build_provider;
+use session::{ChatSession, SessionConfig};
+use theme::Theme;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<()> {
+    let args = Cli::parse();
+    let cwd = std::env::current_dir().map_err(|source| orness_core::OrnessError::Io {
+        path: std::path::PathBuf::from("."),
+        source,
+    })?;
+
+    let mut loaded = OrnessConfig::load(&ConfigLoadOptions {
+        cwd: cwd.clone(),
+        explicit_path: args.config.clone(),
+        include_env: true,
+    })?;
+
+    if let Some(provider_kind) = &args.provider {
+        loaded.config.provider.kind = provider_kind.clone();
+    }
+    if let Some(ollama_url) = &args.ollama_url {
+        loaded.config.provider.ollama_url = ollama_url.clone();
+    }
+    if let Some(model) = &args.model {
+        loaded.config.general.default_model = model.clone();
+    }
+    if args.readonly {
+        loaded.config.general.permission_mode = PermissionMode::ReadOnly;
+    }
+    if let Some(ctx) = args.context_window {
+        loaded.config.context = loaded.config.context.scaled_to(ctx);
+    }
+    if let Some(temp) = args.temperature {
+        loaded.config.generation.temperature = Some(temp);
+    }
+    if let Some(max_tokens) = args.max_tokens {
+        loaded.config.generation.max_tokens = Some(max_tokens);
+    }
+    if args.no_stream {
+        loaded.config.general.stream = false;
+    }
+    if args.hide_thinking {
+        loaded.config.general.show_thinking = false;
+    }
+
+    loaded.config.validate()?;
+    logging::init_logging(&loaded.config.logging, args.verbose, args.log_json)?;
+
+    let mut registry = ModelProfileRegistry::with_builtins();
+    registry.apply_overrides(&loaded.config.profiles)?;
+
+    let theme = Theme::detect(args.no_color);
+
+    if let Some(cmd) = &args.command {
+        return match cmd {
+            Command::Doctor { json } => {
+                let provider = build_provider(&loaded.config)?;
+                run_doctor(
+                    &loaded,
+                    &registry,
+                    provider,
+                    &loaded.config.general.default_model,
+                    *json,
+                    theme,
+                )
+                .await
+            }
+            Command::Models { inspect, json } => {
+                let provider = build_provider(&loaded.config)?;
+                run_models(&registry, provider, inspect.as_deref(), *json, theme).await
+            }
+            Command::Profiles { json } => run_profiles(&registry, *json, theme),
+            Command::Config { action } => match action {
+                ConfigCommand::Show => run_config_show(&loaded),
+                ConfigCommand::Paths => {
+                    run_config_paths(&loaded, theme);
+                    Ok(())
+                }
+                ConfigCommand::Init { force, local } => {
+                    run_config_init(&cwd, *local, *force, theme)
+                }
+            },
+        };
+    }
+
+    let provider = build_provider(&loaded.config)?;
+    let requested_model = loaded.config.general.default_model.clone();
+    let profile = registry.resolve(&requested_model).clone();
+
+    let installed = provider.list_models().await.unwrap_or_default();
+    let matched = registry.match_installed_model(&profile, &requested_model, &installed);
+
+    let enable_thinking = if args.no_think {
+        Some(false)
+    } else if profile.supports_thinking {
+        Some(true)
+    } else {
+        None
+    };
+
+    let mut session = ChatSession::new(SessionConfig {
+        profile,
+        backend_model: matched.backend_model,
+        permission_mode: loaded.config.general.permission_mode,
+        context_budget: loaded.config.context,
+        generation_overrides: loaded.config.generation,
+        show_thinking: loaded.config.general.show_thinking,
+        enable_thinking,
+        stream: loaded.config.general.stream,
+    });
+
+    if let Some(prompt) = &args.prompt {
+        repl::execute_single_prompt(provider, &mut session, prompt, theme).await
+    } else {
+        repl::run_interactive(provider, &registry, &mut session, &cwd, theme).await
+    }
+}

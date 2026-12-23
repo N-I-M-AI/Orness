@@ -6,8 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::{OrnessError, Result};
 use crate::types::{
-    ChatMessage, ChatRequest, ChatResponse, CompletionMeta, FinishReason, InferenceTiming, ModelInfo,
-    ProviderHealth, Role, RunningModelInfo, StreamEvent, TokenUsage,
+    ChatMessage, ChatRequest, ChatResponse, CompletionMeta, FinishReason, InferenceTiming,
+    ModelInfo, ProviderHealth, Role, RunningModelInfo, StreamEvent, TokenUsage,
 };
 
 /// Boxed asynchronous stream of provider completion events.

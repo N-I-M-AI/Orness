@@ -268,7 +268,11 @@ impl InferenceProvider for MockProvider {
                             }
                         }
                         completion_chars = completion_chars.saturating_add(chunk.chars().count());
-                        if tx.send(Ok(StreamEvent::ThinkingDelta(chunk))).await.is_err() {
+                        if tx
+                            .send(Ok(StreamEvent::ThinkingDelta(chunk)))
+                            .await
+                            .is_err()
+                        {
                             return;
                         }
                     }
@@ -294,7 +298,10 @@ impl InferenceProvider for MockProvider {
                     }
 
                     if !tool_calls.is_empty()
-                        && tx.send(Ok(StreamEvent::ToolCalls(tool_calls))).await.is_err()
+                        && tx
+                            .send(Ok(StreamEvent::ToolCalls(tool_calls)))
+                            .await
+                            .is_err()
                     {
                         return;
                     }

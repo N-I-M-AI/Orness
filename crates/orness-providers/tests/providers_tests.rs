@@ -105,13 +105,14 @@ async fn mock_provider_records_streams_and_cancels() -> Result<(), Box<dyn std::
 
     mock.enqueue(MockResponse::failing_with("simulated fault"));
     let err = mock
-        .chat(sample_request("nim-2-coder", "fail"), CancellationToken::new())
+        .chat(
+            sample_request("nim-2-coder", "fail"),
+            CancellationToken::new(),
+        )
         .await;
     assert!(matches!(err, Err(OrnessError::ProviderProtocol { .. })));
 
-    mock.enqueue(
-        MockResponse::content(["a", "b", "c", "d"]).with_delay(Duration::from_millis(50)),
-    );
+    mock.enqueue(MockResponse::content(["a", "b", "c", "d"]).with_delay(Duration::from_millis(50)));
     let cancel = CancellationToken::new();
     let mut stream = mock
         .chat_stream(sample_request("nim-2-coder", "cancel"), cancel.clone())
@@ -247,9 +248,7 @@ async fn ollama_chat_stream_handles_thinking_tools_retries_and_errors()
 
     Mock::given(method("POST"))
         .and(path("/api/chat"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_raw(ndjson, "application/x-ndjson"),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw(ndjson, "application/x-ndjson"))
         .mount(&server)
         .await;
 
@@ -280,8 +279,7 @@ async fn ollama_chat_stream_handles_thinking_tools_retries_and_errors()
     Mock::given(method("POST"))
         .and(path("/api/chat"))
         .respond_with(
-            ResponseTemplate::new(404)
-                .set_body_json(json!({"error": "model 'missing' not found"})),
+            ResponseTemplate::new(404).set_body_json(json!({"error": "model 'missing' not found"})),
         )
         .mount(&err_server)
         .await;
@@ -325,6 +323,9 @@ async fn ollama_stream_reports_mid_stream_error_frame() -> Result<(), Box<dyn st
     let first = stream.next().await;
     assert!(matches!(first, Some(Ok(StreamEvent::ContentDelta(_)))));
     let second = stream.next().await;
-    assert!(matches!(second, Some(Err(OrnessError::ModelNotFound { .. }))));
+    assert!(matches!(
+        second,
+        Some(Err(OrnessError::ModelNotFound { .. }))
+    ));
     Ok(())
 }
