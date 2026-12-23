@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Inference providers (Ollama and deterministic mock) for ORNESS"
+description = "Inference providers (Ollama, OpenAI-compatible/llama.cpp/LM Studio/vLLM, and deterministic mock) for ORNESS"
 
 [lints]
 workspace = true
@@ -15,6 +15,7 @@ async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true
 orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

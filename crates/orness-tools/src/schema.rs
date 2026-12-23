@@ -124,6 +124,27 @@ fn validate_value(
                     });
                 }
             }
+            "number" => {
+                let Some(n) = value.as_f64() else {
+                    return Err(type_error(tool_name, path, "number", value));
+                };
+                if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
+                    && n < min
+                {
+                    return Err(OrnessError::ToolValidation {
+                        tool: tool_name.to_string(),
+                        message: format!("parameter '{path}' must be >= {min}, got {n}"),
+                    });
+                }
+                if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
+                    && n > max
+                {
+                    return Err(OrnessError::ToolValidation {
+                        tool: tool_name.to_string(),
+                        message: format!("parameter '{path}' must be <= {max}, got {n}"),
+                    });
+                }
+            }
             "boolean" => {
                 if !value.is_boolean() {
                     return Err(type_error(tool_name, path, "boolean", value));

@@ -11,13 +11,21 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub model: Option<String>,
 
-    /// Inference provider backend (Phase 1: ollama, mock).
+    /// Inference provider backend (ollama, llamacpp, lmstudio, vllm, openai-compatible, mock).
     #[arg(long, global = true)]
     pub provider: Option<String>,
 
     /// Override the Ollama endpoint URL.
     #[arg(long, global = true)]
     pub ollama_url: Option<String>,
+
+    /// Override the OpenAI-compatible/llama.cpp/LM Studio/vLLM base URL.
+    #[arg(long, global = true)]
+    pub openai_url: Option<String>,
+
+    /// Optional API key for OpenAI-compatible endpoints (prefer ORNESS_API_KEY env var).
+    #[arg(long, global = true)]
+    pub api_key: Option<String>,
 
     /// Path to an explicit TOML configuration file.
     #[arg(long, global = true)]
@@ -34,6 +42,27 @@ pub struct Cli {
     /// Enable bounded agent loop with workspace inspection, editing, terminal, and Git tools.
     #[arg(long, global = true)]
     pub agent: bool,
+
+    /// Run strictly read-only planning mode (explores workspace and outputs a numbered plan).
+    #[arg(long, global = true, conflicts_with_all = ["review", "repair"])]
+    pub plan: bool,
+
+    /// Run strictly read-only code review mode (inspects diffs or files and outputs ranked findings).
+    #[arg(long, global = true, conflicts_with_all = ["plan", "repair"])]
+    pub review: bool,
+
+    /// Run bounded test-driven repair loop (detect -> patch -> verify) using COMMAND.
+    #[arg(
+        long,
+        global = true,
+        value_name = "COMMAND",
+        conflicts_with_all = ["plan", "review", "readonly"]
+    )]
+    pub repair: Option<String>,
+
+    /// Disable connecting configured MCP servers for this invocation.
+    #[arg(long, global = true)]
+    pub no_mcp: bool,
 
     /// Override maximum agent loop iterations (minimum 1).
     #[arg(long, global = true)]
@@ -267,6 +296,32 @@ mod tests {
         assert!(!no_tui_flag.tui);
 
         assert!(Cli::try_parse_from(["orness", "--tui", "--no-tui"]).is_err());
+
+        let plan_flag = Cli::try_parse_from(["orness", "--plan", "Add retry helper"])?;
+        assert!(plan_flag.plan);
+        assert_eq!(plan_flag.prompt.as_deref(), Some("Add retry helper"));
+
+        let review_flag = Cli::try_parse_from(["orness", "--review", "staged"])?;
+        assert!(review_flag.review);
+        assert_eq!(review_flag.prompt.as_deref(), Some("staged"));
+
+        let repair_flag = Cli::try_parse_from([
+            "orness",
+            "--repair",
+            "cargo test",
+            "--openai-url",
+            "http://127.0.0.1:8080/v1",
+            "--no-mcp",
+        ])?;
+        assert_eq!(repair_flag.repair.as_deref(), Some("cargo test"));
+        assert_eq!(
+            repair_flag.openai_url.as_deref(),
+            Some("http://127.0.0.1:8080/v1")
+        );
+        assert!(repair_flag.no_mcp);
+
+        assert!(Cli::try_parse_from(["orness", "--plan", "--review"]).is_err());
+        assert!(Cli::try_parse_from(["orness", "--repair", "cargo test", "--readonly"]).is_err());
         Ok(())
     }
 }

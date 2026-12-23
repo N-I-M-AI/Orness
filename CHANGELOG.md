@@ -2,6 +2,34 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 6: Advanced Intelligence (2026-12-23)
+
+### Added
+- `orness-core`:
+  - Extended `ProviderConfig` with `openai_url`, `api_key`, `extra_headers`, `ORNESS_OPENAI_URL` / `ORNESS_API_KEY` env overrides, per-kind endpoint defaults (`llamacpp`, `lmstudio`, `vllm`, `openai-compatible`), and secret-redacted `Debug` and `to_toml_pretty()` display.
+  - Added deterministic task-based model routing (`TaskRole`, `RoutingConfig`, `RoutingDecision`) under `[routing]` with explicit `fallback` selection and zero automatic weight downloads.
+  - Added `[mcp]` / `[mcp.servers.<name>]` configuration (`McpConfig`, `McpServerConfig` with secret-redacted `Debug`/display, `ORNESS_NO_MCP` env override, strict server-name validation) and `OrnessError::Mcp`.
+  - Added `AgentConfig::max_repair_attempts` (default `3`, validated `1..=10`).
+- `orness-providers`:
+  - Implemented `OpenAiCompatProvider` (`OpenAiCompatKind::{LlamaCpp, LmStudio, Vllm, OpenAiCompatible}`) supporting HTTP/SSE `/v1/chat/completions` streaming, `reasoning_content`/`reasoning` deltas + inline `<think>` splitting, incremental indexed native `tool_calls` assembly, non-streaming JSON fallback, `/v1/models` listing & health checks, retries, timeouts, cancellation, and secret redaction across errors and endpoints.
+- `orness-mcp`:
+  - New workspace crate (12 active crates total) implementing a real MCP JSON-RPC 2.0 stdio client (`McpStdioClient`, `McpManager`) with `initialize` handshake, paginated `tools/list`, bounded/secret-redacted/tag-neutralized `tools/call`, timeouts, cancellation, stderr draining, and clean child-process teardown.
+- `orness-security` & `orness-tools`:
+  - Added `mcp-gated:` approval scope enforcement in `PermissionPolicy` so external MCP servers with `require_approval = true` prompt `ApprovalHandler` even in `workspace-auto` mode (and remain denied in `read-only` mode).
+  - Implemented `McpToolAdapter` (`mcp:<server>:<tool>`) and `ToolRegistry::with_phase4_and_mcp` with strict JSON Schema validation (including `number` type validation), redacted approval previews, and `PermissionGrant` verification.
+- `orness-agent`:
+  - Implemented strictly read-only **Planning Mode** (`AgentMode::Plan`, `AgentEngine::run_plan`, `StructuredPlan`) and **Review Mode** (`AgentMode::Review`, `AgentEngine::run_review`, `ReviewScope`, `StructuredReview`, `collect_review_context`) using isolated read-only policies so session policies are never weakened or mutated.
+  - Implemented bounded **Test-Driven Repair** (`AgentEngine::run_repair`, `RepairConfig`, `RepairResult`, `RepairEvent`, `extract_failure_diagnostics`) executing `detect -> patch -> verify` while honoring `PermissionMode`, `ApprovalHandler`, timeouts, loop guards, and token budgets.
+- `orness-tui` & `orness-cli`:
+  - Wired `/plan`, `/review`, `/repair`, and `/mcp` into both the Ratatui TUI (21 slash commands, header mode/routing/MCP badges, Context drawer routing & MCP section, modal approval repair flow) and the CLI/line REPL.
+  - Added `--plan`, `--review`, `--repair <cmd>`, `--openai-url`, `--api-key`, and `--no-mcp` CLI flags.
+  - Added `routing` and `mcp` readiness checks to `orness doctor` and updated tool counts to include discovered MCP tools.
+- Expanded deterministic `wiremock` / mock-MCP / `TestBackend` / `MockProvider` / `tempfile` test suite from 76 to **92 passing tests** across all 12 crates with zero new external dependencies (all 309 resolved packages verified `rust-version <= 1.85`).
+
+### Changed
+- Updated `MockProvider` health version to `"mock-phase6"` and fallback copy for Phase 6.
+- Updated `orness.example.toml` with `[provider]` OpenAI-compatible options, `[routing]`, `[mcp]`, and `agent.max_repair_attempts`.
+
 ## [0.1.0] — Phase 5: Terminal Experience (2026-12-23)
 
 ### Added

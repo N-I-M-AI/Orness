@@ -16,8 +16,8 @@ pub use registry::ToolRegistry;
 pub use schema::validate_arguments;
 pub use tools::{
     DeleteFileTool, EditFileTool, FindFilesTool, GitBranchTool, GitCheckpointTool, GitCommitTool,
-    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, ReadFileTool, RepoMapTool,
-    RunCommandTool, SearchCodeTool, WriteFileTool,
+    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, McpToolAdapter, ReadFileTool,
+    RepoMapTool, RunCommandTool, SearchCodeTool, WriteFileTool,
 };
 pub use traits::{Tool, ToolAccess, ToolContext, ToolOutput};
 pub use undo::{EditOperation, UndoHistory, UndoOutcome, UndoRecord};

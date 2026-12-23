@@ -4,8 +4,10 @@ use std::sync::Arc;
 use orness_core::{
     DiagnosticCheck, DiagnosticReport, DiagnosticStatus, InferenceProvider, LoadedConfig,
     MemoryFit, ModelProfile, ModelProfileRegistry, ModelReadiness, OrnessConfig, OrnessError,
-    Result, SystemInfo,
+    Result, SystemInfo, TaskRole,
 };
+use orness_mcp::McpManager;
+use tokio_util::sync::CancellationToken;
 
 use crate::theme::Theme;
 
@@ -90,12 +92,68 @@ pub async fn run_doctor(
         hint: None,
     });
 
-    let all_tools = orness_tools::ToolRegistry::with_phase4_defaults().list();
+    // Model routing visibility check (deterministic; never downloads models).
+    let routing_cfg = &loaded.config.routing;
+    let routing_catalog = health.reachable.then_some(installed_models.as_slice());
+    let mut route_parts = Vec::new();
+    let mut any_fallback = false;
+    for role in TaskRole::all() {
+        let dec = routing_cfg.resolve(role, active_model, routing_catalog, registry);
+        if dec.used_fallback {
+            any_fallback = true;
+        }
+        let fb = if dec.used_fallback { "[fb]" } else { "" };
+        route_parts.push(format!("{role}->{}{fb}", dec.profile_id));
+    }
+    checks.push(DiagnosticCheck {
+        name: "routing".to_string(),
+        status: if any_fallback {
+            DiagnosticStatus::Warn
+        } else {
+            DiagnosticStatus::Ok
+        },
+        summary: format!(
+            "{} · {}",
+            if routing_cfg.has_custom_routes() {
+                "custom [routing]"
+            } else {
+                "default (single model)"
+            },
+            route_parts.join(", ")
+        ),
+        hint: Some(
+            "Configure `[routing]` in TOML (default, planning, review, coding, fast, fallback). Never pulls weights automatically."
+                .to_string(),
+        ),
+    });
+
+    // MCP server readiness check (with bounded connection & clean teardown).
+    let ws_policy_arc = orness_security::WorkspacePolicy::new(workspace_root)
+        .ok()
+        .map(Arc::new);
+    let mcp_mgr = if loaded.config.mcp.servers.is_empty() {
+        None
+    } else {
+        Some(Arc::new(
+            McpManager::connect_all(
+                &loaded.config.mcp,
+                ws_policy_arc.as_ref(),
+                CancellationToken::new(),
+            )
+            .await,
+        ))
+    };
+
+    let all_tools = orness_tools::ToolRegistry::with_phase4_and_mcp(mcp_mgr.clone()).list();
     let mut ro_count = 0_usize;
     let mut write_count = 0_usize;
     let mut exec_count = 0_usize;
     let mut git_write_count = 0_usize;
+    let mut mcp_tool_count = 0_usize;
     for t in &all_tools {
+        if t.name().starts_with("mcp:") {
+            mcp_tool_count += 1;
+        }
         match t.access() {
             orness_core::ToolAccess::ReadOnly => ro_count += 1,
             orness_core::ToolAccess::Write => write_count += 1,
@@ -107,14 +165,56 @@ pub async fn run_doctor(
         name: "agent".to_string(),
         status: DiagnosticStatus::Ok,
         summary: format!(
-            "{} tools registered (read_only={ro_count}, write={write_count}, execute={exec_count}, git_write={git_write_count}) · max_iterations={} · step_timeout={}s · total_timeout={}s",
+            "{} tools registered (read_only={ro_count}, write={write_count}, execute={exec_count}, git_write={git_write_count}, mcp={mcp_tool_count}) · max_iterations={} · max_repair_attempts={} · step_timeout={}s · total_timeout={}s",
             all_tools.len(),
             loaded.config.agent.max_iterations,
+            loaded.config.agent.max_repair_attempts,
             loaded.config.agent.step_timeout_secs,
             loaded.config.agent.total_timeout_secs,
         ),
-        hint: Some("Use `--agent` or `/agent` with `--permission-mode <read-only|review|workspace-auto>`.".to_string()),
+        hint: Some("Use `--agent`, `--plan`, `--review`, or `--repair <cmd>` with `--permission-mode <read-only|review|workspace-auto>`.".to_string()),
     });
+
+    match &mcp_mgr {
+        None => {
+            checks.push(DiagnosticCheck {
+                name: "mcp".to_string(),
+                status: DiagnosticStatus::Ok,
+                summary: "no MCP servers configured (add [mcp.servers.<name>] in TOML)".to_string(),
+                hint: Some(
+                    "External MCP tools are namespaced `mcp:<server>:<tool>` and require explicit approval by default (application-layer only; no OS sandboxing)."
+                        .to_string(),
+                ),
+            });
+        }
+        Some(mgr) => {
+            let total = mgr.statuses().len();
+            let connected = mgr.connected_count();
+            let failed = mgr
+                .statuses()
+                .iter()
+                .filter(|s| s.enabled && !s.connected)
+                .count();
+            let status = if failed > 0 {
+                DiagnosticStatus::Warn
+            } else {
+                DiagnosticStatus::Ok
+            };
+            checks.push(DiagnosticCheck {
+                name: "mcp".to_string(),
+                status,
+                summary: format!(
+                    "{connected}/{total} server(s) connected · {mcp_tool_count} MCP tool(s) discovered · approval-gated (application-layer only; no OS sandboxing)"
+                ),
+                hint: if failed > 0 {
+                    Some("Run `/mcp` in REPL/TUI to inspect per-server errors.".to_string())
+                } else {
+                    None
+                },
+            });
+            mgr.shutdown_all().await;
+        }
+    }
 
     checks.push(DiagnosticCheck {
         name: "security".to_string(),
@@ -324,7 +424,8 @@ pub async fn run_doctor(
                 health.error.as_deref().unwrap_or("connection failed")
             ),
             hint: Some(
-                "Start Ollama (`ollama serve`) or verify `provider.ollama_url`, or use `--provider mock` for offline testing.".to_string(),
+                "Verify your local server (`ollama serve`, `llama-server`, LM Studio, or vLLM) and URL (`provider.ollama_url` / `provider.openai_url`), or use `--provider mock` for offline testing."
+                    .to_string(),
             ),
         });
     }

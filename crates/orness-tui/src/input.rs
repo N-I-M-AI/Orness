@@ -6,7 +6,7 @@ pub struct SlashCommandSpec {
     pub summary: &'static str,
 }
 
-/// All slash commands supported interactively in Phase 5.
+/// All slash commands supported interactively in Phase 6.
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "/help",
@@ -19,9 +19,29 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         summary: "Toggle or invoke bounded agent mode",
     },
     SlashCommandSpec {
+        name: "/plan",
+        usage: "/plan <goal>",
+        summary: "Read-only exploration and numbered step plan",
+    },
+    SlashCommandSpec {
+        name: "/review",
+        usage: "/review [staged|working|<path>]",
+        summary: "Read-only structured code review findings",
+    },
+    SlashCommandSpec {
+        name: "/repair",
+        usage: "/repair <test_command>",
+        summary: "Bounded detect -> patch -> verify repair loop",
+    },
+    SlashCommandSpec {
+        name: "/mcp",
+        usage: "/mcp [status|tools]",
+        summary: "Show MCP server readiness and discovered tools",
+    },
+    SlashCommandSpec {
         name: "/tools",
         usage: "/tools",
-        summary: "List 15 registered tools and access classes",
+        summary: "List built-in and MCP tools with access classes",
     },
     SlashCommandSpec {
         name: "/permissions",

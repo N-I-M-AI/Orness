@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
+use orness_agent::ReviewScope;
 use orness_core::{
     InferenceProvider, ModelProfileRegistry, OrnessError, PermissionMode, ToolAccess,
 };
 use orness_git::{GitClient, GitDiffRequest};
 use orness_security::redact_secrets;
-use orness_tools::{ToolRegistry, WorkspacePolicy};
+use orness_tools::WorkspacePolicy;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{NoticeTone, TranscriptEntry};
@@ -21,6 +22,18 @@ pub enum SlashAction {
     ClearTranscript(TranscriptEntry),
     /// Run a one-shot bounded agent turn for the provided goal.
     LaunchAgentGoal(String),
+    /// Run strictly read-only planning mode for the provided goal.
+    LaunchPlan(String),
+    /// Run strictly read-only review mode over the target diff or files.
+    LaunchReview {
+        scope: ReviewScope,
+        focus: Option<String>,
+    },
+    /// Run bounded test-driven repair loop (`detect -> patch -> verify`).
+    LaunchRepair {
+        command: String,
+        goal: Option<String>,
+    },
     /// Spawn an async command task (e.g., `/models`, `/model <name>`, `/diff`).
     Async(AsyncSlashJob),
     /// Exit the TUI cleanly.
@@ -50,7 +63,7 @@ pub fn dispatch_slash_command(
     match cmd {
         "/exit" | "/quit" => SlashAction::Exit,
         "/help" => {
-            let mut lines = vec!["ORNESS Commands (Phase 1–5):".to_string()];
+            let mut lines = vec!["ORNESS Commands (Phase 1–6):".to_string()];
             for spec in SLASH_COMMANDS {
                 lines.push(format!("  {:<42} {}", spec.usage, spec.summary));
             }
@@ -70,8 +83,6 @@ pub fn dispatch_slash_command(
             lines.push(
                 "  Ctrl+C              Cancel active generation/agent (twice to exit)".to_string(),
             );
-            lines.push(String::new());
-            lines.push("Roadmap commands (/plan, /review scheduled for Phase 6).".to_string());
             SlashAction::Entries(vec![TranscriptEntry::notice(
                 NoticeTone::Info,
                 "Help",
@@ -79,11 +90,12 @@ pub fn dispatch_slash_command(
             )])
         }
         "/tools" => {
-            let tool_reg = ToolRegistry::with_phase4_defaults();
+            let tool_reg = session.tool_registry();
             let mode = session.permission_mode;
             let mut lines = Vec::new();
             for tool in tool_reg.list() {
                 let access = tool.access();
+                let is_mcp = tool.name().starts_with("mcp:");
                 let status = match (access, mode) {
                     (ToolAccess::ReadOnly, _) => "allowed",
                     (_, PermissionMode::ReadOnly) => {
@@ -94,10 +106,16 @@ pub fn dispatch_slash_command(
                         }
                     }
                     (_, PermissionMode::Review) => "approval",
-                    (_, PermissionMode::WorkspaceAuto) => "auto*",
+                    (_, PermissionMode::WorkspaceAuto) => {
+                        if is_mcp {
+                            "approval*"
+                        } else {
+                            "auto*"
+                        }
+                    }
                 };
                 lines.push(format!(
-                    "  {:<16} [{:<9}] {:<10} {}",
+                    "  {:<24} [{:<9}] {:<10} {}",
                     tool.name(),
                     access,
                     status,
@@ -105,7 +123,10 @@ pub fn dispatch_slash_command(
                 ));
             }
             if mode == PermissionMode::WorkspaceAuto {
-                lines.push("  * destructive actions still require explicit approval".to_string());
+                lines.push(
+                    "  * destructive actions and approval-gated MCP tools still require explicit approval"
+                        .to_string(),
+                );
             }
             SlashAction::Entries(vec![TranscriptEntry::notice(
                 NoticeTone::Info,
@@ -317,12 +338,34 @@ pub fn dispatch_slash_command(
                 .as_ref()
                 .map(|i| format!("{} ({} tok)", i.path, i.estimated_tokens))
                 .unwrap_or_else(|| "none".to_string());
+            let tool_count = session.tool_registry().list().len();
+            let mcp_summary = match &session.mcp_manager {
+                Some(mgr) => format!(
+                    "{} connected / {} configured ({} tool(s))",
+                    mgr.connected_count(),
+                    mgr.statuses().len(),
+                    mgr.discovered_tools().len()
+                ),
+                None => format!("inactive ({} configured)", session.mcp_config.servers.len()),
+            };
+            let route_line = match &session.last_route {
+                Some(r) => format!(
+                    "{} -> {} (profile: {}{})",
+                    r.role,
+                    r.backend_model,
+                    r.profile_id,
+                    if r.used_fallback { ", fallback" } else { "" }
+                ),
+                None => session.routing.format_summary(&session.backend_model),
+            };
             let body = format!(
                 "provider:   {} ({})\n\
                  model:      {} (profile: {})\n\
+                 routing:    {route_line}\n\
                  mode:       {}\n\
                  session_id: {}\n\
-                 agent_mode: {} ({} tools · undo={undo_count})\n\
+                 agent_mode: {} ({tool_count} tools · undo={undo_count})\n\
+                 mcp:        {mcp_summary}\n\
                  memory:     {mem_path}\n\
                  ORNESS.md:  {instr}\n\
                  workspace:  {}\n\
@@ -336,7 +379,6 @@ pub fn dispatch_slash_command(
                 session.permission_mode,
                 session.session_id,
                 if session.agent_mode { "on" } else { "off" },
-                ToolRegistry::with_phase4_defaults().list().len(),
                 session.workspace_root.display(),
                 session.turn_count,
                 session.cumulative_prompt_tokens,
@@ -350,12 +392,17 @@ pub fn dispatch_slash_command(
             )])
         }
         "/settings" => {
+            let routing_summary = session.routing.format_summary(&session.backend_model);
             let body = format!(
                 "Generation:\n\
                  \x20 stream={} show_thinking={} think_flag={:?}\n\
                  \x20 temp={:?} top_p={:?} top_k={:?} min_p={:?} repeat_penalty={:?} max_tokens={:?} num_ctx={:?}\n\
+                 Routing:\n\
+                 \x20 {routing_summary}\n\
                  Agent:\n\
-                 \x20 protocol={:?} max_iter={} max_calls/turn={} step={}s total={}s tool={}s max_tokens={}\n\
+                 \x20 protocol={:?} max_iter={} max_calls/turn={} repair_attempts={} step={}s total={}s tool={}s max_tokens={}\n\
+                 MCP:\n\
+                 \x20 enabled={} servers={} default_timeout={}s max_output={} bytes (application-layer approval gating; no OS sandboxing)\n\
                  Terminal:\n\
                  \x20 default_timeout={}s max_timeout={}s max_output={} bytes\n\
                  Context & Memory:\n\
@@ -373,10 +420,15 @@ pub fn dispatch_slash_command(
                 session.profile.tool_call_protocol,
                 session.agent_config.max_iterations,
                 session.agent_config.max_tool_calls_per_turn,
+                session.agent_config.max_repair_attempts,
                 session.agent_config.step_timeout_secs,
                 session.agent_config.total_timeout_secs,
                 session.agent_config.tool_timeout_secs,
                 session.agent_config.max_total_tokens,
+                session.mcp_config.enabled,
+                session.mcp_config.servers.len(),
+                session.mcp_config.default_timeout_secs,
+                session.mcp_config.max_output_bytes,
                 session.terminal_config.default_timeout_secs,
                 session.terminal_config.max_timeout_secs,
                 session.terminal_config.max_output_bytes,
@@ -422,11 +474,47 @@ pub fn dispatch_slash_command(
             )]),
         },
         "/resume" => SlashAction::Entries(vec![handle_resume_command(arg, session)]),
-        "/plan" | "/review" | "/stop" => SlashAction::Entries(vec![TranscriptEntry::notice(
-            NoticeTone::Warn,
-            cmd,
-            format!("{cmd} is scheduled for Phase 6 (Planning & review modes)."),
-        )]),
+        "/plan" => {
+            let rest = input.strip_prefix("/plan").unwrap_or("").trim();
+            if rest.is_empty() {
+                if let Some(plan) = &session.last_plan {
+                    SlashAction::Entries(vec![TranscriptEntry::notice(
+                        NoticeTone::Info,
+                        "Last Structured Plan",
+                        plan.render_markdown(),
+                    )])
+                } else {
+                    SlashAction::Entries(vec![TranscriptEntry::notice(
+                        NoticeTone::Info,
+                        "Plan Mode",
+                        "Usage: /plan <goal>\nExplores the workspace strictly read-only and produces a numbered implementation plan before any edits.".to_string(),
+                    )])
+                }
+            } else {
+                SlashAction::LaunchPlan(rest.to_string())
+            }
+        }
+        "/review" => {
+            let rest = input.strip_prefix("/review").unwrap_or("").trim();
+            let scope = ReviewScope::parse_arg((!rest.is_empty()).then_some(rest));
+            SlashAction::LaunchReview { scope, focus: None }
+        }
+        "/repair" => {
+            let rest = input.strip_prefix("/repair").unwrap_or("").trim();
+            if rest.is_empty() {
+                SlashAction::Entries(vec![TranscriptEntry::notice(
+                    NoticeTone::Info,
+                    "Test-Driven Repair",
+                    "Usage: /repair <test_command>\nRuns a bounded detect -> patch -> verify loop respecting permissions, approvals, timeouts, and token budgets.".to_string(),
+                )])
+            } else {
+                SlashAction::LaunchRepair {
+                    command: rest.to_string(),
+                    goal: None,
+                }
+            }
+        }
+        "/mcp" => SlashAction::Entries(vec![handle_mcp_command(arg, session)]),
         other => SlashAction::Entries(vec![TranscriptEntry::notice(
             NoticeTone::Warn,
             "Unknown Command",
@@ -844,5 +932,106 @@ fn handle_resume_command(arg: Option<&str>, session: &mut ChatSession) -> Transc
             ),
             Err(err) => TranscriptEntry::notice(NoticeTone::Error, "Resume", err.to_string()),
         },
+    }
+}
+
+fn handle_mcp_command(arg: Option<&str>, session: &ChatSession) -> TranscriptEntry {
+    let sub = arg.unwrap_or("status").trim().to_ascii_lowercase();
+    let Some(mgr) = &session.mcp_manager else {
+        let configured = session.mcp_config.servers.len();
+        let body = if configured == 0 {
+            "No MCP servers configured. Add `[mcp.servers.<name>]` entries in `.orness/config.toml`.\nTrust boundary: application-layer JSON Schema validation, explicit approval gating, secret redaction, and untrusted output isolation (no OS-level sandboxing).".to_string()
+        } else {
+            format!(
+                "MCP client is disabled (--no-mcp or mcp.enabled = false) · {configured} server(s) configured."
+            )
+        };
+        return TranscriptEntry::notice(NoticeTone::Info, "MCP Servers", body);
+    };
+
+    match sub.as_str() {
+        "" | "status" => {
+            let statuses = mgr.statuses();
+            if statuses.is_empty() {
+                return TranscriptEntry::notice(
+                    NoticeTone::Info,
+                    "MCP Servers",
+                    "No MCP servers configured. Add `[mcp.servers.<name>]` entries in `.orness/config.toml`.".to_string(),
+                );
+            }
+            let mut lines = Vec::new();
+            for st in statuses {
+                let state = if !st.enabled {
+                    "disabled"
+                } else if st.connected {
+                    "connected"
+                } else {
+                    "failed"
+                };
+                let info = st
+                    .server_info
+                    .as_ref()
+                    .map(|i| {
+                        format!(
+                            "{}{}",
+                            i.name,
+                            i.version
+                                .as_deref()
+                                .map(|v| format!(" v{v}"))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .unwrap_or_else(|| st.command.clone());
+                let approval_tag = if st.require_approval {
+                    "approval-gated"
+                } else {
+                    "workspace-auto-allowed"
+                };
+                lines.push(format!(
+                    "  {:<16} [{:<9}] tools={:<3} ({approval_tag}) · {info}",
+                    st.name, state, st.tool_count
+                ));
+                if let Some(err) = &st.error {
+                    lines.push(format!("    error: {}", redact_secrets(err)));
+                }
+            }
+            lines.push(
+                "  trust: application-layer approval gating & secret redaction (no OS-level sandboxing)"
+                    .to_string(),
+            );
+            TranscriptEntry::notice(
+                NoticeTone::Info,
+                format!(
+                    "MCP Servers ({} connected / {} total)",
+                    mgr.connected_count(),
+                    statuses.len()
+                ),
+                lines.join("\n"),
+            )
+        }
+        "tools" => {
+            let discovered = mgr.discovered_tools();
+            if discovered.is_empty() {
+                return TranscriptEntry::notice(
+                    NoticeTone::Info,
+                    "MCP Tools",
+                    "No external MCP tools currently discovered.".to_string(),
+                );
+            }
+            let lines: Vec<String> = discovered
+                .iter()
+                .map(|t| format!("  {:<28} {}", t.namespaced_name, t.spec.description))
+                .collect();
+            TranscriptEntry::notice(
+                NoticeTone::Info,
+                format!("Discovered MCP Tools ({})", discovered.len()),
+                lines.join("\n"),
+            )
+        }
+        other => TranscriptEntry::notice(
+            NoticeTone::Warn,
+            "MCP",
+            format!("Unknown /mcp subcommand '{other}'. Use: /mcp [status|tools]"),
+        ),
     }
 }

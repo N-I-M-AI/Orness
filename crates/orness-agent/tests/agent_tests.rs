@@ -61,6 +61,7 @@ fn make_run_cfg(profile_id: &str, agent: AgentConfig) -> AgentRunConfig {
         project_memories: None,
         inject_repo_context: true,
         auto_compact_threshold_pct: 80,
+        mode: orness_agent::AgentMode::Standard,
     }
 }
 

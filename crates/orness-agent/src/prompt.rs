@@ -62,6 +62,50 @@ pub fn build_agent_system_prompt_for_mode(
     )
 }
 
+/// Builds a strictly read-only system prompt for Planning Mode (`/plan`, `--plan`).
+pub fn build_plan_system_prompt(
+    profile: &ModelProfile,
+    tools: &ToolRegistry,
+    budget: &ContextBudget,
+) -> String {
+    let base = build_agent_system_prompt_for_mode(profile, tools, budget, PermissionMode::ReadOnly);
+    format!(
+        "{base}\n\n\
+         PLANNING MODE (strictly read-only — do NOT attempt edits, commands, or git writes):\n\
+         1. Explore relevant files using read-only tools before planning.\n\
+         2. Return a concise, structured markdown plan with these exact sections:\n\
+            ## Summary\n\
+            ## Steps\n\
+            1. <action referencing `path/to/file`> — <concise rationale>\n\
+            ## Affected Files\n\
+            - `path/to/file`\n\
+            ## Risks\n\
+            - <key risk or edge case>\n\
+            ## Verification\n\
+            - <exact test/check command>"
+    )
+}
+
+/// Builds a strictly read-only system prompt for Review Mode (`/review`, `--review`).
+pub fn build_review_system_prompt(
+    profile: &ModelProfile,
+    tools: &ToolRegistry,
+    budget: &ContextBudget,
+) -> String {
+    let base = build_agent_system_prompt_for_mode(profile, tools, budget, PermissionMode::ReadOnly);
+    format!(
+        "{base}\n\n\
+         CODE REVIEW MODE (strictly read-only — do NOT mutate workspace files):\n\
+         Inspect the provided diff/files and use read-only tools to verify surrounding code.\n\
+         Return a concise markdown review with these sections:\n\
+         ## Summary\n\
+         ## Findings\n\
+         For each finding, use one bullet formatted as:\n\
+         - [CRITICAL|HIGH|MEDIUM|LOW|INFO] `path:line` — <concise rationale> | Fix: <suggested fix>\n\
+         If no issues are found, state so clearly under ## Findings."
+    )
+}
+
 /// Neutralizes closing `</tool_result>` tags (case-insensitively) inside untrusted tool output.
 pub fn sanitize_untrusted_tool_content(content: &str) -> String {
     sanitize_closing_tag(content, "</tool_result>", "&lt;/tool_result&gt;")
