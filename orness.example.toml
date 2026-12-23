@@ -1,4 +1,4 @@
-# ORNESS — Example Configuration (Phase 4)
+# ORNESS — Example Configuration (Phase 5)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -55,6 +55,11 @@ enabled = true
 # db_path = "/path/to/memory.db"
 instructions_max_tokens = 256
 auto_compact_threshold_pct = 80
+
+[tui]
+enabled = true
+show_drawer = false
+tick_rate_ms = 100
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off

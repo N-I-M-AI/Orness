@@ -23,9 +23,10 @@
   - `orness-context`: `.gitignore`- and `WorkspacePolicy`-compliant repository indexing, Tree-sitter symbol extraction (`Rust`, `Python`, `TypeScript`/`TSX`, `JavaScript`, `Java`), token-aware relevance scoring for 4,096-token windows, automatic & manual conversation compaction
   - `orness-memory`: secret-redacted local SQLite persistence (`rusqlite 0.39.0` bundled) for sessions, turns, and project memories, session resumption, and bounded `ORNESS.md` workspace instruction loader
   - `orness-tools`, `orness-agent`, `orness-cli`: `repo_map` read-only tool (15 registered tools fitting in 512 tokens), `AgentEvent::{ContextInjected, ContextCompacted}`, CLI `--resume`/`--session`/`--no-memory`/`--memory-db`/`--no-repo-context`, REPL `/memory`/`/compact`/`/resume`, and `doctor` checks (`context`, `instructions`, `memory`)
-- [ ] **Phase 5 — Terminal experience** *(awaiting user approval)*
-  - Full Ratatui interface, streaming rendering, approval dialogs, syntax highlighting, slash commands
-- [ ] **Phase 6 — Advanced intelligence**
+- [x] **Phase 5 — Terminal experience**
+  - `orness-tui`: full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal interface with graphite/electric-violet & `NO_COLOR` themes, header status bar & context utilization meter, streaming rendering, collapsible `<think>` blocks, pure-Rust syntax-highlighted fenced code blocks & colored unified diffs, secret-redacted UI rendering, async channel-backed interactive modal approval dialogs (`y`/`a`/`n`/`Esc`) with destructive-action guards, multi-line prompt input with history & slash-command completion/dispatch, responsive side/overlay drawers (`Context`, `Diff / Undo`, `Help`), and RAII terminal cleanup
+  - `orness-core` & `orness-cli`: `TuiConfig` (`[tui]` TOML + `ORNESS_NO_TUI`), `--tui` / `--no-tui` flags with default TTY launch and automatic non-TTY fallback to line REPL, and `orness doctor` `tui` readiness check
+- [ ] **Phase 6 — Advanced intelligence** *(awaiting user approval)*
   - Planning & review modes, test-driven repair, llama.cpp/LM Studio/vLLM/OpenAI-compatible providers, model routing, MCP client
 - [ ] **Phase 7 — Evaluation and optimization**
   - Reproducible isolated benchmarks comparing raw vs ORNESS-wrapped NIM-2 & NIM-3 across Python, Java, JS, TS, Rust

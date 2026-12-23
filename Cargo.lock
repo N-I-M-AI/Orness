@@ -1327,6 +1327,7 @@ dependencies = [
  "orness-providers",
  "orness-security",
  "orness-tools",
+ "orness-tui",
  "serde",
  "serde_json",
  "tempfile",

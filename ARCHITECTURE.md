@@ -3,8 +3,8 @@
 ## Design Principles
 
 1. **Small-model first:** Default 4,096-token budget split across system prompt, user query, repository context, tool schemas, tool output, history, and generation reserve. All 15 Phase 4 compact tool signatures fit within the default 512-token `tool_definitions_tokens` budget, and Tree-sitter repository context + `ORNESS.md` instructions + project memories stay bounded inside `repo_tokens` (768 tokens default).
-2. **Provider independence:** `orness-core::InferenceProvider` decouples agent, CLI, and evaluation logic from Ollama or future inference servers.
-3. **Zero fake capabilities & zero placeholders:** Workspace crates are added when their real implementation lands; 10 active crates ship in Phase 4.
+2. **Provider independence:** `orness-core::InferenceProvider` decouples agent, TUI, CLI, and evaluation logic from Ollama or future inference servers.
+3. **Zero fake capabilities & zero placeholders:** Workspace crates are added when their real implementation lands; 11 active crates ship in Phase 5.
 4. **Safety by construction:** `#![forbid(unsafe_code)]`, `missing_debug_implementations = "warn"`, and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
 5. **Honest boundaries:** Workspace checks, permissions, destructive heuristics, secret redaction, and redacted SQLite persistence are **application-layer** controls — ORNESS does not claim OS-level sandboxing.
 
@@ -12,8 +12,8 @@
 
 | Crate | Phase | Responsibility |
 | --- | --- | --- |
-| `orness-core` | **1–4 (Implemented)** | Error types (including `Context` and `Memory`), chat/stream/tool types, `ToolAccess`, `PermissionMode`, UTF-8-safe truncation helpers, `ContextBudget`, `AgentConfig`, `TerminalConfig`, `MemoryConfig`, `ModelProfileRegistry`, `InferenceProvider` trait, layered TOML config, host diagnostics |
-| `orness-providers` | **1–4 (Implemented)** | `OllamaProvider` (HTTP/NDJSON streaming, retry, `<think>` splitter), `MockProvider` (`mock-phase4`), provider registry |
+| `orness-core` | **1–5 (Implemented)** | Error types (including `Context` and `Memory`), chat/stream/tool types, `ToolAccess`, `PermissionMode`, UTF-8-safe truncation helpers, `ContextBudget`, `AgentConfig`, `TerminalConfig`, `MemoryConfig`, `TuiConfig`, `ModelProfileRegistry`, `InferenceProvider` trait, layered TOML config, host diagnostics |
+| `orness-providers` | **1–5 (Implemented)** | `OllamaProvider` (HTTP/NDJSON streaming, retry, `<think>` splitter), `MockProvider` (`mock-phase5`), provider registry |
 | `orness-security` | **3 (Implemented)** | Single-source-of-truth `WorkspacePolicy` (existing/writable/directory/git-pathspec checks), `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant`, pluggable `ApprovalHandler`, and `SecretRedactor` |
 | `orness-terminal` | **3 (Implemented)** | Managed `TerminalRunner` (`run_command`) with workspace `cwd`, timeouts, `CancellationToken` process termination, bounded UTF-8-safe stdout/stderr capture, secret redaction, and destructive-command heuristics |
 | `orness-git` | **3 (Implemented)** | Shell-free `GitClient`: read-only `status`/`diff`/`log`/`list_branches`, gated `branch`/`commit`, rollback checkpoints (`RestoreFiles` & destructive `HardReset`), and explicit destructive-operation approval builders |
@@ -21,30 +21,22 @@
 | `orness-memory` | **4 (Implemented)** | Secret-redacted local SQLite `MemoryStore` (`rusqlite 0.39.0` bundled) for sessions, turns, and project memories; bounded `WorkspacePolicy`-enforced `ORNESS.md` instruction loader |
 | `orness-tools` | **2–4 (Implemented)** | Typed `ToolRegistry` (15 tools including read-only `repo_map`), JSON Schema validation, unified diff previews (`similar 3.3.0`), atomic writes, bounded `UndoHistory`, Phase 2–4 workspace/editing/terminal/Git tools |
 | `orness-agent` | **2–4 (Implemented)** | Bounded state machine (including `AwaitingApproval`), automatic workspace context & instruction/memory injection (`ContextInjected`), automatic compaction (`ContextCompacted`), `TextStructured` & `NativeWithTextFallback` parsers, malformed-call recovery, redacted untrusted `<tool_result>` envelope, `LoopGuard`, token/iteration/timeout/cancel controls, `AgentEvent` stream |
-| `orness-cli` | **1–4 (Implemented)** | Clap CLI, tracing setup, `doctor` (including context, instructions, memory checks), `models`/`profiles`/`config`, streaming REPL, `--permission-mode`, `--readonly`, `--agent`, `--resume`, `--session`, `--no-memory`, `--memory-db`, `--no-repo-context`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools`, `/memory`, `/compact`, `/resume` |
-| `orness-tui` | 5 | Full Ratatui/Crossterm interface with diff previews, approval dialogs, and telemetry |
+| `orness-tui` | **5 (Implemented)** | Full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) terminal experience: shared `ChatSession`, graphite/violet & `NO_COLOR` themes, header/context meter, streaming viewport with collapsible `<think>` blocks, pure-Rust syntax-highlighted code & colored diffs, async channel-backed `TuiApprovalHandler` modals, multi-line `PromptEditor` with history & slash completion, responsive `Context` / `Diff / Undo` / `Help` drawers, RAII terminal cleanup |
+| `orness-cli` | **1–5 (Implemented)** | Clap CLI, tracing setup, Ratatui TUI launcher (`--tui` / `--no-tui` / automatic non-TTY fallback to line REPL), `doctor` (including `tui`, `context`, `instructions`, `memory`), `models`/`profiles`/`config`, streaming REPL, `--permission-mode`, `--readonly`, `--agent`, `--resume`, `--session`, `--no-memory`, `--memory-db`, `--no-repo-context`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools`, `/memory`, `/compact`, `/resume` |
 | `orness-eval` | 7 | Reproducible isolated multi-language benchmark harness |
+
+## Phase 5 Terminal Experience Architecture (`orness-tui`)
+
+- **Acyclic crate layering & shared session:** `orness-tui` depends on `orness-core`, `orness-security`, `orness-git`, `orness-context`, `orness-memory`, `orness-tools`, and `orness-agent` (never `orness-providers` or `orness-cli`). `orness-tui::session::ChatSession` serves as the single source of truth shared with `orness-cli` so SQLite session persistence, compaction, undo stack, permission policy, and `ORNESS.md` instructions behave identically across TUI, line REPL, and single-shot runs.
+- **Headless-testable state machine (`TuiApp` & `render_app`):** All state transitions, streaming deltas, agent events, slash command dispatch, multi-line editing, prompt history, viewport scrolling, drawer switching, and modal approvals live in `TuiApp`, rendered via `render_app(frame, &mut app)` so deterministic `TestBackend` tests exercise every visual and interactive path without needing a live TTY.
+- **Zero-race async approval bridge (`TuiApprovalHandler`):** Implements `orness_security::ApprovalHandler` over `tokio::sync::mpsc` + `oneshot` channels so background `AgentEngine` turns present centered diff/command approval modals inside the TUI event loop with zero raw-mode stdin contention. Destructive requests display a warning banner and refuse session-wide (`a`) grants, failing closed to `ApprovalDecision::Deny` on `Esc` or drop.
+- **Secret-redacted syntax highlighting & colored diffs (`highlight.rs`):** A zero-dependency, MSRV 1.85 pure-Rust lexer highlights fenced code blocks (`Rust`, `Python`, `TypeScript`, `JavaScript`, `Java`, `Shell`, `JSON`, `TOML`, `SQL`, `Diff`) and renders colored unified diffs while scrubbing all rendered viewport, code, diff, and modal text through `orness_security::redact_secrets`. `TuiTheme::plain()` emits zero RGB colors when `--no-color` or `NO_COLOR` is active.
+- **Responsive layout & guaranteed terminal teardown (`ui.rs`, `runtime.rs`):** Wide terminals (`>= 100` cols) render `Context`, `Diff / Undo`, and `Help` as a right-hand side panel; narrower terminals render them as a dismissible centered overlay. `TerminalGuard` manages raw mode, alternate screen, and bracketed paste with guaranteed restoration in `Drop`, paired with an atomically stoppable Crossterm event-reader thread.
 
 ## Phase 4 Context & Memory Architecture
 
-### Repository Indexing, Tree-sitter Symbols & Token-Aware Selection (`orness-context`)
-
-- `RepoIndex::build` walks the workspace with `ignore::WalkBuilder` (honoring `.gitignore`, `.git/info/exclude`, and hidden exclusions) filtered through `WorkspacePolicy::is_safe_walk_entry` (blocking `.git/`, `.env`, keys, traversal, and escaping symlinks), capped at `512` files / `256 KiB` per file / `64` symbols per file by default.
-- `extract_symbols` parses source files using compiled Tree-sitter grammars (`tree-sitter 0.25.10`, `tree-sitter-rust 0.24.2`, `tree-sitter-python 0.25.0`, `tree-sitter-typescript 0.23.2`, `tree-sitter-javascript 0.25.0`, `tree-sitter-java 0.23.5` — all verified MSRV `<= 1.85`), extracting modules, structs, enums, traits, interfaces, classes, functions, methods, type aliases, and constants with redacted single-line signatures.
-- `select_relevant_context` tokenizes the user goal (splitting snake_case, camelCase, and path segments), ranks files and symbols by path + symbol + signature relevance, packs a compact repository map strictly within `budget_tokens` (`ContextBudget.repo_tokens = 768` by default), and appends a redacted focused snippet around the top matched symbol when budget allows.
-- `compact_conversation` and `should_auto_compact` condense older conversation turns and verbose `<tool_result>` observations into a single redacted `[Compacted context summary]` capturing earlier requests, referenced/edited files, tools used, and key notes while preserving the system prompt, active user goal, and newest turns (never leaving orphaned `Role::Tool` messages).
-
-### Local SQLite Persistence & `ORNESS.md` (`orness-memory`)
-
-- `MemoryStore` manages a versioned (`PRAGMA user_version = 1`), WAL-mode SQLite database with foreign keys enabled (`sessions`, `session_messages`, `project_memories`), defaulting outside Git working trees to `<data_local_dir>/orness/memory.db` (overridable via `[memory] db_path`, `ORNESS_MEMORY_DB`, or `--memory-db`, and disableable via `--no-memory` or `ORNESS_NO_MEMORY`).
-- Every persisted title, message body, reasoning trace, tool call JSON, and project memory key/value is scrubbed through `orness-security::SecretRedactor` **before** SQLite insertion so raw credentials never touch disk.
-- `load_workspace_instructions` discovers `ORNESS.md` (falling back to `.orness/ORNESS.md`) strictly through `WorkspacePolicy::resolve_existing_path`, rejects escaping symlinks or sensitive targets, redacts secrets, and bounds the output within `memory.instructions_max_tokens` (default `256`).
-
-### Agent & CLI Integration (`orness-tools`, `orness-agent`, `orness-cli`)
-
-- `orness-tools::RepoMapTool` (`repo_map`, `ToolAccess::ReadOnly`) gives models on-demand access to query-ranked Tree-sitter symbol maps; all 15 tools in `ToolRegistry::with_phase4_defaults()` fit inside the default 512-token `tool_definitions_tokens` budget.
-- `AgentEngine::run` automatically injects bounded `<workspace_context>` (redacted & closing-tag sanitized `ORNESS.md`, project memories, and Tree-sitter repo map) emitting `AgentEvent::ContextInjected`, and runs automatic compaction when input-budget utilization reaches `memory.auto_compact_threshold_pct` (default `80%`), emitting `AgentEvent::ContextCompacted` before hard trimming.
-- `orness-cli` persists sessions incrementally to SQLite across chat and agent turns, syncs compacted/cleared histories, supports `--resume [id|latest]` and `--session <id>`, implements `/memory`, `/compact`, and `/resume`, and adds `context`, `instructions`, and `memory` checks to `orness doctor`.
+- **Repository indexing & compaction (`orness-context`):** `RepoIndex::build` walks via `ignore::WalkBuilder` filtered by `WorkspacePolicy::is_safe_walk_entry`; `extract_symbols` uses Tree-sitter grammars (`Rust`, `Python`, `TypeScript`/`TSX`, `JavaScript`, `Java`); `select_relevant_context` packs ranked maps and snippets within `ContextBudget.repo_tokens` (768 default); `compact_conversation` condenses older turns into redacted summaries.
+- **Local SQLite persistence & `ORNESS.md` (`orness-memory`):** WAL-mode SQLite database (`rusqlite 0.39.0` bundled, schema v1) defaulting outside Git trees to `<data_local_dir>/orness/memory.db`, redacting all persisted rows before insertion; `load_workspace_instructions` loads bounded, redacted `ORNESS.md` / `.orness/ORNESS.md` through `WorkspacePolicy`.
 
 ## Verified Target Model Profiles
 
