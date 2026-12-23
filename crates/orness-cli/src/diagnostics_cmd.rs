@@ -14,11 +14,12 @@ pub async fn run_doctor(
     loaded: &LoadedConfig,
     registry: &ModelProfileRegistry,
     provider: Arc<dyn InferenceProvider>,
-    active_model: &str,
     workspace_root: &Path,
+    no_color_flag: bool,
     json: bool,
     theme: Theme,
 ) -> Result<()> {
+    let active_model = &loaded.config.general.default_model;
     let system = SystemInfo::collect();
     let health = provider.health_check().await;
     let installed_models = if health.reachable {
@@ -135,6 +136,41 @@ pub async fn run_doctor(
             loaded.config.terminal.max_output_bytes,
         ),
         hint: None,
+    });
+
+    let tui_ready = orness_tui::detect_tui_readiness(no_color_flag);
+    let tty_label = if tui_ready.interactive_tty() {
+        match tui_ready.terminal_size {
+            Some((cols, rows)) => format!("interactive TTY ({cols}x{rows})"),
+            None => "interactive TTY".to_string(),
+        }
+    } else {
+        "non-TTY (auto-falls back to line REPL)".to_string()
+    };
+    let color_label = if tui_ready.color_enabled {
+        "color=enabled"
+    } else if no_color_flag {
+        "color=disabled (--no-color)"
+    } else if tui_ready.no_color_env {
+        "color=disabled (NO_COLOR)"
+    } else {
+        "color=disabled (non-TTY)"
+    };
+    let tui_mode_label = if loaded.config.tui.enabled {
+        "enabled"
+    } else {
+        "disabled (--no-tui / config)"
+    };
+    checks.push(DiagnosticCheck {
+        name: "tui".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "ratatui TUI ready ({tui_mode_label}) · {tty_label} · {color_label}"
+        ),
+        hint: Some(
+            "Interactive TTY launches Ratatui TUI by default; pass `--no-tui` for the line-based REPL."
+                .to_string(),
+        ),
     });
 
     match orness_git::git_version().await {

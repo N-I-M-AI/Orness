@@ -87,6 +87,11 @@ async fn run() -> Result<()> {
     if let Some(db_path) = &args.memory_db {
         loaded.config.memory.db_path = Some(db_path.clone());
     }
+    if args.tui {
+        loaded.config.tui.enabled = true;
+    } else if args.no_tui {
+        loaded.config.tui.enabled = false;
+    }
 
     loaded.config.validate()?;
     logging::init_logging(&loaded.config.logging, args.verbose, args.log_json)?;
@@ -105,8 +110,8 @@ async fn run() -> Result<()> {
                     &loaded,
                     &registry,
                     provider,
-                    &loaded.config.general.default_model,
                     &workspace_root,
+                    args.no_color,
                     *json,
                     theme,
                 )
@@ -256,6 +261,23 @@ async fn run() -> Result<()> {
     if let Some(prompt) = &args.prompt {
         repl::execute_single_prompt(provider, &mut session, prompt, theme).await
     } else {
-        repl::run_interactive(provider, &registry, &mut session, &cwd, theme).await
+        let readiness = orness_tui::detect_tui_readiness(args.no_color);
+        if args.tui && !readiness.interactive_tty() {
+            return Err(orness_core::OrnessError::InvalidArgument(
+                "--tui requires an interactive TTY terminal; omit --tui or pass --no-tui for the line-based REPL"
+                    .to_string(),
+            ));
+        }
+        let launch_tui = loaded.config.tui.enabled && readiness.interactive_tty();
+        if launch_tui {
+            let options = orness_tui::TuiOptions {
+                theme: orness_tui::TuiTheme::detect(args.no_color),
+                show_drawer: loaded.config.tui.show_drawer,
+                tick_rate_ms: loaded.config.tui.tick_rate_ms,
+            };
+            orness_tui::run_tui(provider, &registry, &mut session, options).await
+        } else {
+            repl::run_interactive(provider, &registry, &mut session, &cwd, theme).await
+        }
     }
 }

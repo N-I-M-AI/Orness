@@ -28,6 +28,8 @@ pub struct OrnessConfig {
     #[serde(default)]
     pub memory: MemoryConfig,
     #[serde(default)]
+    pub tui: TuiConfig,
+    #[serde(default)]
     pub logging: LoggingConfig,
     #[serde(default)]
     pub profiles: BTreeMap<String, ModelProfileOverride>,
@@ -232,6 +234,37 @@ impl MemoryConfig {
     }
 }
 
+/// Interactive Ratatui terminal UI settings (Phase 5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiConfig {
+    pub enabled: bool,
+    pub show_drawer: bool,
+    pub tick_rate_ms: u64,
+}
+
+impl Default for TuiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_drawer: false,
+            tick_rate_ms: 100,
+        }
+    }
+}
+
+impl TuiConfig {
+    /// Validates interactive TUI runtime bounds.
+    pub fn validate(&self) -> Result<()> {
+        if !(16..=1000).contains(&self.tick_rate_ms) {
+            return Err(OrnessError::Config(format!(
+                "tui.tick_rate_ms must be between 16 and 1000, got {}",
+                self.tick_rate_ms
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Structured logging settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggingConfig {
@@ -283,6 +316,8 @@ struct OrnessConfigLayer {
     terminal: Option<TerminalConfigLayer>,
     #[serde(default)]
     memory: Option<MemoryConfigLayer>,
+    #[serde(default)]
+    tui: Option<TuiConfigLayer>,
     #[serde(default)]
     logging: Option<LoggingConfigLayer>,
     #[serde(default)]
@@ -346,6 +381,13 @@ struct MemoryConfigLayer {
     db_path: Option<PathBuf>,
     instructions_max_tokens: Option<u32>,
     auto_compact_threshold_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TuiConfigLayer {
+    enabled: Option<bool>,
+    show_drawer: Option<bool>,
+    tick_rate_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -567,6 +609,17 @@ impl OrnessConfig {
                 self.memory.auto_compact_threshold_pct = v;
             }
         }
+        if let Some(t) = layer.tui {
+            if let Some(v) = t.enabled {
+                self.tui.enabled = v;
+            }
+            if let Some(v) = t.show_drawer {
+                self.tui.show_drawer = v;
+            }
+            if let Some(v) = t.tick_rate_ms {
+                self.tui.tick_rate_ms = v;
+            }
+        }
         if let Some(l) = layer.logging {
             if let Some(v) = l.level {
                 self.logging.level = v;
@@ -637,6 +690,12 @@ impl OrnessConfig {
                 self.memory.enabled = false;
             }
         }
+        if let Ok(v) = env::var("ORNESS_NO_TUI") {
+            let trimmed = v.trim().to_ascii_lowercase();
+            if matches!(trimmed.as_str(), "1" | "true" | "yes") {
+                self.tui.enabled = false;
+            }
+        }
         Ok(())
     }
 
@@ -679,6 +738,7 @@ impl OrnessConfig {
         self.agent.validate()?;
         self.terminal.validate()?;
         self.memory.validate()?;
+        self.tui.validate()?;
         let level_lc = self.logging.level.trim().to_ascii_lowercase();
         let valid_level = matches!(
             level_lc.as_str(),
@@ -701,7 +761,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 4)
+        r#"# ORNESS configuration (Phase 5)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -758,6 +818,11 @@ enabled = true
 # db_path = "/path/to/memory.db"
 instructions_max_tokens = 256
 auto_compact_threshold_pct = 80
+
+[tui]
+enabled = true
+show_drawer = false
+tick_rate_ms = 100
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off

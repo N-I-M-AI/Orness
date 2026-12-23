@@ -5,8 +5,8 @@ use futures::stream;
 use orness_core::{
     AgentConfig, ConfigLoadOptions, ContextBudget, FinishReason, GenerationParams, InferenceTiming,
     MemoryConfig, MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig,
-    PermissionMode, Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, collect_stream,
-    estimate_tokens,
+    PermissionMode, Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, TuiConfig,
+    collect_stream, estimate_tokens,
 };
 use serde_json::json;
 
@@ -323,6 +323,40 @@ auto_compact_threshold_pct = 75
     let mut bad_thresh_hi = OrnessConfig::default();
     bad_thresh_hi.memory.auto_compact_threshold_pct = 101;
     assert!(bad_thresh_hi.validate().is_err());
+
+    Ok(())
+}
+
+#[test]
+fn tui_config_defaults_merge_and_validation() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = OrnessConfig::default();
+    assert_eq!(cfg.tui, TuiConfig::default());
+    assert!(cfg.tui.enabled);
+    assert!(!cfg.tui.show_drawer);
+    assert_eq!(cfg.tui.tick_rate_ms, 100);
+
+    let mut merged = OrnessConfig::default();
+    merged.merge_toml_str(
+        r#"
+[tui]
+enabled = false
+show_drawer = true
+tick_rate_ms = 50
+"#,
+        Path::new("tui.toml"),
+    )?;
+    merged.validate()?;
+    assert!(!merged.tui.enabled);
+    assert!(merged.tui.show_drawer);
+    assert_eq!(merged.tui.tick_rate_ms, 50);
+
+    let mut bad_low = OrnessConfig::default();
+    bad_low.tui.tick_rate_ms = 10;
+    assert!(bad_low.validate().is_err());
+
+    let mut bad_high = OrnessConfig::default();
+    bad_high.tui.tick_rate_ms = 2000;
+    assert!(bad_high.validate().is_err());
 
     Ok(())
 }

@@ -7,7 +7,7 @@ pub mod types;
 
 pub use config::{
     AgentConfig, ConfigLoadOptions, GeneralConfig, LoadedConfig, LoggingConfig, MemoryConfig,
-    OrnessConfig, ProviderConfig, TerminalConfig,
+    OrnessConfig, ProviderConfig, TerminalConfig, TuiConfig,
 };
 pub use diagnostics::{
     DiagnosticCheck, DiagnosticReport, DiagnosticStatus, ModelReadiness, SystemInfo,

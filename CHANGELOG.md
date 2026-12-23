@@ -2,6 +2,26 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 5: Terminal Experience (2026-12-23)
+
+### Added
+- `orness-core`: added `TuiConfig` (`[tui]` TOML section with `enabled`, `show_drawer`, `tick_rate_ms`, `ORNESS_NO_TUI` env override, and validation).
+- `orness-tui`: new workspace crate (11 active crates total) providing a full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal experience:
+  - Graphite & electric-violet `TuiTheme` honoring `--no-color`, `NO_COLOR`, and terminal capability (`TuiTheme::plain()` emits zero RGB colors).
+  - Header & status bar showing model/profile, permission mode, agent vs chat badge, git branch, workspace, session ID, and live context-window utilization meter (`used / 4096 · %`).
+  - Scrollable conversation & agent activity viewport with streaming token rendering, collapsible `<think>` reasoning blocks (`Ctrl+T` / `F2`), context injection & compaction notices, structured tool activity, pure-Rust syntax-highlighted fenced code blocks, and colored unified diffs.
+  - Async channel-backed `TuiApprovalHandler` (`mpsc` + `oneshot`) rendering centered modal approval dialogs (`y` allow once / `a` allow session / `n` deny / `Esc` cancel) with scrollable diff/command previews and destructive-action warning banners (disabling session-wide grants for destructive actions and failing closed on dismiss/drop).
+  - Multi-line `PromptEditor` with Unicode-safe cursor editing, bracketed paste, prompt history (`Up`/`Down` with draft preservation), slash-command completion popup (`Tab`), full dispatch of all 17 slash commands, and `Ctrl+C` active-run cancellation without raw-mode corruption.
+  - Responsive `Context`, `Diff / Undo`, and `Help` drawer (side panel on `>= 100` columns, centered overlay on narrow terminals) and RAII `TerminalGuard` ensuring terminal restoration on normal exit, errors, and unwind.
+  - Defense-in-depth secret redaction across rendered viewport entries, code blocks, unified diffs, and approval modals.
+- `orness-cli`: integrated Ratatui TUI launch on interactive TTYs by default with `--tui` / `--no-tui` flags and automatic non-TTY fallback to the line-based REPL; shared `ChatSession` from `orness-tui`; added `tui` readiness check to `orness doctor`.
+- Expanded deterministic `TestBackend` / `MockProvider` / `wiremock` / `tempfile` test suite from 66 to 76 passing tests across 11 crates.
+
+### Changed
+- Added MSRV 1.85-verified `ratatui = "0.29.0"` (MSRV 1.74) and aligned `crossterm = "0.28.1"` (MSRV 1.63) in root `Cargo.toml` and `Cargo.lock` (all 308 resolved packages verified `rust-version <= 1.85`).
+- Updated `MockProvider` health version to `"mock-phase5"` and fallback copy for Phase 5.
+- Updated `orness.example.toml` with the `[tui]` configuration section.
+
 ## [0.1.0] — Phase 4: Context and Memory (2026-12-23)
 
 ### Added

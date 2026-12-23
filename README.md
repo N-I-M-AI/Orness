@@ -2,13 +2,13 @@
 
 **ORNESS** is a local-first AI coding agent harness written in Rust and engineered specifically for **NIM AI** language models (`NIM-2 Coder 7B` and `NIM-3 Coder 30B MoE`), optimized for consumer hardware (Apple M2 16 GB unified memory, RTX 4060 8 GB).
 
-> **Current Status:** Phase 4 — Context and Memory (Complete — awaiting maintainer approval for Phase 5).
-> Phase 4 adds `orness-context` (workspace-policy-aware & `.gitignore`-aware repository indexing, Tree-sitter symbol extraction across Rust, Python, TypeScript/TSX, JavaScript, and Java, token-aware relevance scoring for 4,096-token context windows, and automatic/manual context compaction), `orness-memory` (secret-redacted local SQLite session & project memory persistence, session resumption, and bounded `ORNESS.md` workspace instruction loading), the read-only `repo_map` tool (15 registered tools total), CLI flags (`--resume`, `--session`, `--no-memory`, `--memory-db`, `--no-repo-context`), REPL commands (`/memory`, `/compact`, `/resume`), and Phase 4 `orness doctor` checks. Phase 5 (Ratatui TUI), Phase 6 (planning/review modes, additional providers, MCP client), Phase 7 (benchmark harness), and Phase 8 (release packaging) have **not** started.
+> **Current Status:** Phase 5 — Terminal Experience (Complete — awaiting maintainer approval for Phase 6).
+> Phase 5 introduces `orness-tui`, a full Ratatui + Crossterm interactive terminal user interface with graphite/electric-violet styling (honoring `NO_COLOR` / `--no-color`), a live header/status bar with context-window utilization meter, scrollable conversation & agent activity viewport with streaming rendering, collapsible `<think>` reasoning blocks (`Ctrl+T`), syntax-highlighted fenced code blocks and colored unified diffs, async channel-wired interactive modal approval dialogs (`y`/`a`/`n`/`Esc`) with destructive-action guards, multi-line prompt input with history and slash-command completion, responsive side/overlay drawers (`Context`, `Diff / Undo`, `Help`), guaranteed RAII terminal restoration, automatic non-TTY line REPL fallback (`--tui` / `--no-tui`), and an `orness doctor` TUI readiness check. Phase 6 (planning/review modes, additional providers, MCP client), Phase 7 (benchmark harness), and Phase 8 (release packaging) have **not** started.
 
-## Workspace Crates (10 Active)
+## Workspace Crates (11 Active)
 
-- `crates/orness-core`: Domain types (`ToolAccess`, `PermissionMode`), `OrnessError` (including `Context` and `Memory` variants), UTF-8-safe truncation helpers, layered TOML config (`AgentConfig`, `TerminalConfig`, `MemoryConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
-- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming, retry, UTF-8-safe framing, `<think>` splitter), deterministic `MockProvider` (`mock-phase4`), and provider factory.
+- `crates/orness-core`: Domain types (`ToolAccess`, `PermissionMode`), `OrnessError` (including `Context` and `Memory` variants), UTF-8-safe truncation helpers, layered TOML config (`AgentConfig`, `TerminalConfig`, `MemoryConfig`, `TuiConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
+- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming, retry, UTF-8-safe framing, `<think>` splitter), deterministic `MockProvider` (`mock-phase5`), and provider factory.
 - `crates/orness-security`: Single-source-of-truth `WorkspacePolicy` (read, writable, directory, and git pathspec checks), application-layer `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant` and destructive-action gating, pluggable `ApprovalHandler`, and `SecretRedactor`.
 - `crates/orness-terminal`: Managed `TerminalRunner` (`run_command`) enforcing workspace `cwd`, timeouts, `CancellationToken` termination, bounded UTF-8-safe stdout/stderr truncation, secret redaction, and destructive-command heuristics (application-layer only — no OS-level sandboxing).
 - `crates/orness-git`: Shell-free `GitClient` providing read-only inspection (`status`, `diff`, `log`, `list_branches`), controlled mutations (`branch`, `commit` blocking sensitive files), non-destructive & destructive rollback checkpoints, and explicit destructive-operation approval guards.
@@ -16,7 +16,8 @@
 - `crates/orness-memory`: Secret-redacted local SQLite `MemoryStore` (`rusqlite 0.39.0` bundled) for sessions, turns, and project memories, plus bounded `WorkspacePolicy`-checked `ORNESS.md` instruction loading (`load_workspace_instructions`).
 - `crates/orness-tools`: `ToolRegistry` (15 tools across `read_only`, `write`, `execute`, `git_write`, including `repo_map`), JSON Schema validation, unified diff previews (`similar 3.3.0`), atomic writes (same-dir temp file + flush + fsync + rename), bounded in-session `UndoHistory`, and tool wrappers for Phase 2–4 operations.
 - `crates/orness-agent`: Bounded agent state machine (including `AwaitingApproval`), automatic repository context / `ORNESS.md` / memory injection (`AgentEvent::ContextInjected`), automatic context compaction (`AgentEvent::ContextCompacted`), `TextStructured` & `NativeWithTextFallback` parsers, malformed-call recovery, redacted/sanitized untrusted `<tool_result>` envelope, loop/ping-pong guards, and approval/diff/command `AgentEvent`s.
-- `crates/orness-cli`: `orness` binary with streaming REPL, `--permission-mode <read-only|review|workspace-auto>`, `--readonly`, `--agent`, `--resume [id]`, `--session <id>`, `--no-memory`, `--memory-db <path>`, `--no-repo-context`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools`, `/memory`, `/compact`, `/resume`, `doctor` (agent, security, terminal, git, context, instructions, memory, provider, model checks), `models`, `profiles`, and `config`.
+- `crates/orness-tui`: Full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal interface sharing `ChatSession`, featuring graphite/violet & `NO_COLOR` themes, header status bar & context utilization meter, streaming viewport with collapsible `<think>` blocks, pure-Rust syntax-highlighted fenced code blocks & colored unified diffs, secret-redacted rendering, async channel-backed `TuiApprovalHandler` modal dialogs, multi-line `PromptEditor` with history & slash completion, responsive `Context` / `Diff / Undo` / `Help` drawers, and RAII terminal cleanup.
+- `crates/orness-cli`: `orness` binary launching the Ratatui TUI on interactive TTYs (with `--tui` / `--no-tui` and automatic non-TTY line REPL fallback), single-shot prompts, `--permission-mode <read-only|review|workspace-auto>`, `--readonly`, `--agent`, `--resume [id]`, `--session <id>`, `--no-memory`, `--memory-db <path>`, `--no-repo-context`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools`, `/memory`, `/compact`, `/resume`, `doctor` (including `tui` readiness check), `models`, `profiles`, and `config`.
 
 ## Quickstart
 
@@ -38,12 +39,13 @@ cargo run -p orness-cli -- config show
 
 ### Offline Test Mode (No Model Weights Required)
 
-All Phase 1–4 tests (**66 passing**) and offline smoke commands run deterministically with `MockProvider`, `wiremock`, and isolated `tempfile` workspaces/Git repositories/SQLite DBs — no model weights are pulled automatically and mock outputs are synthetic (not real model benchmarks):
+All Phase 1–5 tests (**76 passing**) and offline smoke commands run deterministically with Ratatui `TestBackend`, `MockProvider`, `wiremock`, and isolated `tempfile` workspaces/Git repositories/SQLite DBs — no model weights are pulled automatically and mock outputs are synthetic (not real model benchmarks):
 
 ```bash
+cargo run -p orness-cli -- --provider mock                          # Launches Ratatui TUI on interactive TTY (auto-falls back to REPL if piped)
+cargo run -p orness-cli -- --provider mock --no-tui                 # Force line-based streaming REPL
 cargo run -p orness-cli -- --provider mock --agent --permission-mode read-only --no-memory "Inspect workspace"
-cargo run -p orness-cli -- --provider mock --model nim-2-coder --no-memory "Explain what Phase 4 supports"
-cargo run -p orness-cli -- --provider mock
+cargo run -p orness-cli -- --provider mock --model nim-2-coder --no-memory "Explain what Phase 5 supports"
 ```
 
 ### Target Models (Manual Pull Only)
@@ -59,30 +61,34 @@ ORNESS never downloads model weights automatically. To test against live local w
   ollama pull hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M
   ```
 
-See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 4 state.
+See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 5 state.
 
-## CLI Usage (Phases 1–4)
+## CLI & TUI Usage (Phases 1–5)
 
 ```bash
-orness                                                        # Start interactive REPL
+orness                                                        # Launch interactive Ratatui TUI on TTY (auto-falls back to line REPL when piped)
+orness --tui                                                  # Explicitly require Ratatui TUI (fails cleanly if non-TTY)
+orness --no-tui                                               # Use line-based streaming REPL even on interactive TTY
 orness --resume                                               # Resume latest workspace session from SQLite
 orness --resume <session-id> "Continue task"                  # Resume specific session ID or unique prefix
 orness --session <session-id> --memory-db ./local.db          # Bind explicit session and SQLite path
 orness --no-memory --no-repo-context "Stateless prompt"       # Disable SQLite persistence and repo map
-orness --agent                                                # Start REPL in agent mode (default: review)
+orness --agent                                                # Start interactive session in agent mode (default: review)
 orness --agent --permission-mode read-only "Inspect repo"     # Strictly read-only agent task
 orness --agent --permission-mode review "Refactor main.rs"    # Prompt with diff/command before mutations
 orness --agent --permission-mode workspace-auto "Fix bug"     # Auto non-destructive; prompt destructive
 orness --agent --readonly "Inspect repo"                      # Shorthand for --permission-mode read-only
 orness --agent --max-iterations 4 --workspace ./sub "Task"
 orness --model nim-2-coder | nim-3-coder                      # Select verified NIM profile
-orness doctor [--json]                                        # System, config, agent, security, terminal, git, context, instructions, memory & provider
+orness doctor [--json]                                        # System, config, agent, security, terminal, tui, git, context, instructions, memory & provider
 orness models [--inspect <name>] [--json]                     # List or inspect provider models
 orness profiles [--json]                                      # Display built-in and custom model profiles
 orness config show | paths | init                             # Manage layered TOML configuration
 ```
 
-Interactive REPL commands: `/help`, `/agent [on|off|<prompt>]`, `/tools`, `/permissions [read-only|review|workspace-auto|reset]`, `/diff [session|staged]`, `/undo`, `/memory [status|list|set <k> <v>|delete <k>|instructions]`, `/compact`, `/resume [id|latest]`, `/model <name>`, `/models`, `/profile`, `/context`, `/status`, `/settings`, `/clear`, and `/exit`.
+Interactive TUI & REPL slash commands: `/help`, `/agent [on|off|<prompt>]`, `/tools`, `/permissions [read-only|review|workspace-auto|reset]`, `/diff [session|staged]`, `/undo`, `/memory [status|list|set <k> <v>|delete <k>|instructions]`, `/compact`, `/resume [id|latest]`, `/model <name>`, `/models`, `/profile`, `/context`, `/status`, `/settings`, `/clear`, and `/exit`.
+
+Key TUI shortcuts: `Enter` submit, `Alt+Enter`/`Ctrl+J` newline, `Tab` slash completion / drawer tab switch, `Up`/`Down` history & line movement, `PgUp`/`PgDn`/`Ctrl+End` viewport scroll, `Ctrl+T`/`F2` toggle `<think>` blocks, `Ctrl+B` toggle drawer, `F1`/`F3`/`F4` Help/Context/Diff drawer, `Ctrl+C` cancel active generation/agent (twice when idle to exit), and modal approval keys `y` (allow once), `a` (allow session, disabled on destructive), `n`/`Esc` (deny).
 
 ## License
 
