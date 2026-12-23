@@ -19,11 +19,11 @@
   - `orness-git`: shell-free `status`, `diff`, `log`, `branch`, `commit`, rollback checkpoints (`RestoreFiles` & destructive `HardReset`), explicit destructive approval guards
   - `orness-tools`: `ToolAccess` classes, 14 registered tools, `edit_file` (search/replace & line-range), `write_file`, `delete_file`, unified diff previews (`similar 3.3.0`), atomic writes, in-session `UndoHistory`
   - `orness-agent` & `orness-cli`: `AwaitingApproval` state, approval/diff/command events, `--permission-mode`, interactive approval prompts (zero stdin race), `/permissions`, `/diff`, `/undo`, `/tools`, updated `doctor` diagnostics
-- [ ] **Phase 4 — Context and memory** *(awaiting user approval)*
-  - Repository indexing, Tree-sitter symbol extraction
-  - Token-aware selection, automatic context compression
-  - SQLite persistence, `ORNESS.md`, session resumption
-- [ ] **Phase 5 — Terminal experience**
+- [x] **Phase 4 — Context and memory**
+  - `orness-context`: `.gitignore`- and `WorkspacePolicy`-compliant repository indexing, Tree-sitter symbol extraction (`Rust`, `Python`, `TypeScript`/`TSX`, `JavaScript`, `Java`), token-aware relevance scoring for 4,096-token windows, automatic & manual conversation compaction
+  - `orness-memory`: secret-redacted local SQLite persistence (`rusqlite 0.39.0` bundled) for sessions, turns, and project memories, session resumption, and bounded `ORNESS.md` workspace instruction loader
+  - `orness-tools`, `orness-agent`, `orness-cli`: `repo_map` read-only tool (15 registered tools fitting in 512 tokens), `AgentEvent::{ContextInjected, ContextCompacted}`, CLI `--resume`/`--session`/`--no-memory`/`--memory-db`/`--no-repo-context`, REPL `/memory`/`/compact`/`/resume`, and `doctor` checks (`context`, `instructions`, `memory`)
+- [ ] **Phase 5 — Terminal experience** *(awaiting user approval)*
   - Full Ratatui interface, streaming rendering, approval dialogs, syntax highlighting, slash commands
 - [ ] **Phase 6 — Advanced intelligence**
   - Planning & review modes, test-driven repair, llama.cpp/LM Studio/vLLM/OpenAI-compatible providers, model routing, MCP client

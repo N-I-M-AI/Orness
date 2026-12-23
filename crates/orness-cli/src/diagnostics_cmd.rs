@@ -9,12 +9,13 @@ use orness_core::{
 
 use crate::theme::Theme;
 
-/// Runs environment, config, provider, and NIM model readiness diagnostics.
+/// Runs environment, config, context, memory, provider, and NIM model readiness diagnostics.
 pub async fn run_doctor(
     loaded: &LoadedConfig,
     registry: &ModelProfileRegistry,
     provider: Arc<dyn InferenceProvider>,
     active_model: &str,
+    workspace_root: &Path,
     json: bool,
     theme: Theme,
 ) -> Result<()> {
@@ -88,7 +89,7 @@ pub async fn run_doctor(
         hint: None,
     });
 
-    let all_tools = orness_tools::ToolRegistry::with_phase3_defaults().list();
+    let all_tools = orness_tools::ToolRegistry::with_phase4_defaults().list();
     let mut ro_count = 0_usize;
     let mut write_count = 0_usize;
     let mut exec_count = 0_usize;
@@ -149,6 +150,118 @@ pub async fn run_doctor(
             summary: format!("git unavailable: {err}"),
             hint: Some("Install git to enable git_status, git_diff, git_log, git_branch, git_commit, and checkpoints.".to_string()),
         }),
+    }
+
+    match orness_security::WorkspacePolicy::new(workspace_root) {
+        Ok(ws_policy) => {
+            match orness_context::RepoIndex::build(
+                &ws_policy,
+                &orness_context::IndexConfig::default(),
+            ) {
+                Ok(index) => checks.push(DiagnosticCheck {
+                    name: "context".to_string(),
+                    status: DiagnosticStatus::Ok,
+                    summary: format!(
+                        "tree-sitter ready (rust/python/ts/tsx/js/java) · {} file(s), {} symbol(s) ({}) · repo_tokens={}",
+                        index.stats.total_files,
+                        index.stats.total_symbols,
+                        index.language_summary(),
+                        loaded.config.context.repo_tokens,
+                    ),
+                    hint: None,
+                }),
+                Err(err) => checks.push(DiagnosticCheck {
+                    name: "context".to_string(),
+                    status: DiagnosticStatus::Warn,
+                    summary: format!("repository indexing failed: {err}"),
+                    hint: None,
+                }),
+            }
+
+            match orness_memory::load_workspace_instructions(
+                &ws_policy,
+                loaded.config.memory.instructions_max_tokens,
+            ) {
+                Ok(Some(instr)) => checks.push(DiagnosticCheck {
+                    name: "instructions".to_string(),
+                    status: DiagnosticStatus::Ok,
+                    summary: format!(
+                        "{} detected ({} tok / max {}{})",
+                        instr.path,
+                        instr.estimated_tokens,
+                        loaded.config.memory.instructions_max_tokens,
+                        if instr.truncated { ", truncated" } else { "" }
+                    ),
+                    hint: None,
+                }),
+                Ok(None) => checks.push(DiagnosticCheck {
+                    name: "instructions".to_string(),
+                    status: DiagnosticStatus::Ok,
+                    summary: "no ORNESS.md detected in workspace".to_string(),
+                    hint: Some(
+                        "Create ORNESS.md (or .orness/ORNESS.md) to supply bounded workspace instructions."
+                            .to_string(),
+                    ),
+                }),
+                Err(err) => checks.push(DiagnosticCheck {
+                    name: "instructions".to_string(),
+                    status: DiagnosticStatus::Warn,
+                    summary: format!("ORNESS.md rejected: {err}"),
+                    hint: Some(
+                        "Ensure ORNESS.md stays inside the workspace root and is not an escaping symlink."
+                            .to_string(),
+                    ),
+                }),
+            }
+        }
+        Err(err) => checks.push(DiagnosticCheck {
+            name: "context".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: format!("workspace policy initialization failed: {err}"),
+            hint: None,
+        }),
+    }
+
+    if loaded.config.memory.enabled {
+        let db_path = loaded
+            .config
+            .memory
+            .db_path
+            .clone()
+            .unwrap_or_else(orness_memory::default_memory_db_path);
+        match orness_memory::MemoryStore::open(&db_path).and_then(|store| store.health_check()) {
+            Ok(mem_health) => checks.push(DiagnosticCheck {
+                name: "memory".to_string(),
+                status: DiagnosticStatus::Ok,
+                summary: format!(
+                    "SQLite ready at {} (schema v{}, {} session(s), {} memory note(s); secret-redacted)",
+                    mem_health.path,
+                    mem_health.schema_version,
+                    mem_health.session_count,
+                    mem_health.memory_count,
+                ),
+                hint: Some(
+                    "Use `/memory`, `/compact`, `/resume`, or `--resume` / `--no-memory`."
+                        .to_string(),
+                ),
+            }),
+            Err(err) => checks.push(DiagnosticCheck {
+                name: "memory".to_string(),
+                status: DiagnosticStatus::Warn,
+                summary: format!("SQLite store unavailable at {}: {err}", db_path.display()),
+                hint: Some(
+                    "Set `--memory-db <path>`, `memory.db_path`, or `--no-memory`.".to_string(),
+                ),
+            }),
+        }
+    } else {
+        checks.push(DiagnosticCheck {
+            name: "memory".to_string(),
+            status: DiagnosticStatus::Ok,
+            summary: "SQLite persistence disabled (--no-memory or memory.enabled = false)"
+                .to_string(),
+            hint: None,
+        });
     }
 
     if health.reachable {

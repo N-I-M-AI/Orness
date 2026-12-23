@@ -43,7 +43,7 @@ pub async fn execute_single_prompt(
     result
 }
 
-/// Runs the interactive terminal REPL (chat + Phase 3 editing/execution agent mode).
+/// Runs the interactive terminal REPL (chat + Phase 4 context/memory/editing agent mode).
 pub async fn run_interactive(
     provider: Arc<dyn InferenceProvider>,
     registry: &ModelProfileRegistry,
@@ -51,12 +51,12 @@ pub async fn run_interactive(
     cwd: &Path,
     theme: Theme,
 ) -> Result<()> {
-    let tool_count = ToolRegistry::with_phase3_defaults().list().len();
+    let tool_count = ToolRegistry::with_phase4_defaults().list().len();
     println!("{}", wordmark(theme));
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 3 (Editing, Permissions, Terminal & Git)"),
+        theme.muted("v0.1.0 · Phase 4 (Context Indexing, Compaction & SQLite Memory)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -75,9 +75,23 @@ pub async fn run_interactive(
             if session.agent_mode { "agent" } else { "chat" },
         ))
     );
+    let instr_label = session
+        .workspace_instructions
+        .as_ref()
+        .map(|i| format!("{} ({} tok)", i.path, i.estimated_tokens))
+        .unwrap_or_else(|| "none".to_string());
+    let mem_label = if session.memory_store.is_some() {
+        "sqlite"
+    } else {
+        "disabled"
+    };
     println!(
         "{}",
-        theme.muted(&format!("workspace: {}", session.workspace_root.display()))
+        theme.muted(&format!(
+            "workspace: {} · session: {} · memory: {mem_label} · instructions: {instr_label}",
+            session.workspace_root.display(),
+            session.session_id
+        ))
     );
 
     let health = provider.health_check().await;
@@ -420,33 +434,34 @@ async fn handle_slash_command(
             return Ok(true);
         }
         "/help" => {
-            println!("{}", theme.violet("ORNESS Commands (Phase 1–3)"));
+            println!("{}", theme.violet("ORNESS Commands (Phase 1–4)"));
             println!("  /help                           Show this command list");
             println!("  /agent [on|off|<prompt>]        Toggle or invoke bounded agent mode");
-            println!("  /tools                          List Phase 3 tools with access classes");
+            println!("  /tools                          List Phase 4 tools with access classes");
             println!("  /permissions [mode|reset]       View or switch permission mode");
             println!("  /diff [session|staged]          Show session edit diffs or Git diff");
             println!("  /undo                           Revert the most recent in-session edit");
+            println!("  /memory [list|set|delete|instructions]  Manage SQLite memory & ORNESS.md");
+            println!("  /compact                        Compact older turns to reclaim context");
+            println!("  /resume [id|latest]             List or resume persisted SQLite sessions");
             println!("  /model <name>                   Switch active model and profile");
             println!("  /models                         List models installed on the provider");
             println!("  /profile                        Show active model profile details");
             println!("  /context                        Show context window allocation and usage");
             println!("  /status                         Show session statistics, agent & provider");
             println!(
-                "  /settings                       Show generation, agent & terminal settings"
+                "  /settings                       Show generation, agent, terminal & memory settings"
             );
             println!("  /clear                          Clear conversation history");
             println!("  /exit                           Quit ORNESS");
             println!();
             println!(
                 "{}",
-                theme.muted(
-                    "Roadmap commands (/memory, /compact, /resume in Phase 4; /plan, /review in Phase 6)."
-                )
+                theme.muted("Roadmap commands (/plan, /review scheduled for Phase 6).")
             );
         }
         "/tools" => {
-            let tool_reg = ToolRegistry::with_phase3_defaults();
+            let tool_reg = ToolRegistry::with_phase4_defaults();
             let mode = session.permission_mode;
             println!(
                 "{}",
@@ -754,15 +769,32 @@ async fn handle_slash_command(
                 session.backend_model, session.profile.id
             );
             println!("  mode:       {}", session.permission_mode);
+            println!("  session_id: {}", session.session_id);
             println!(
                 "  agent_mode: {} ({} tools · undo={})",
                 if session.agent_mode { "on" } else { "off" },
-                ToolRegistry::with_phase3_defaults().list().len(),
+                ToolRegistry::with_phase4_defaults().list().len(),
                 session
                     .undo_history
                     .lock()
                     .map(|h| h.records().len())
                     .unwrap_or(0)
+            );
+            println!(
+                "  memory:     {}",
+                session
+                    .memory_store
+                    .as_ref()
+                    .and_then(|s| s.lock().ok().map(|g| g.path_label().to_string()))
+                    .unwrap_or_else(|| "disabled".to_string())
+            );
+            println!(
+                "  ORNESS.md:  {}",
+                session
+                    .workspace_instructions
+                    .as_ref()
+                    .map(|i| format!("{} ({} tok)", i.path, i.estimated_tokens))
+                    .unwrap_or_else(|| "none".to_string())
             );
             println!("  workspace:  {}", session.workspace_root.display());
             println!("  turns:      {}", session.turn_count);
@@ -822,6 +854,18 @@ async fn handle_slash_command(
                 "  max_output:      {} bytes",
                 session.terminal_config.max_output_bytes
             );
+            println!();
+            println!("{}", theme.violet("Context & Memory Parameters"));
+            println!("  repo_context:    {}", session.inject_repo_context);
+            println!("  memory_enabled:  {}", session.memory_store.is_some());
+            println!(
+                "  instr_max_tok:   {}",
+                session.memory_config.instructions_max_tokens
+            );
+            println!(
+                "  auto_compact:    {}%",
+                session.memory_config.auto_compact_threshold_pct
+            );
         }
         "/plan" | "/review" | "/stop" => {
             println!(
@@ -831,13 +875,36 @@ async fn handle_slash_command(
                 ))
             );
         }
-        "/memory" | "/compact" | "/resume" => {
-            println!(
-                "{}",
-                theme.muted(&format!(
-                    "{cmd} is scheduled for Phase 4 (Context compression and SQLite memory)."
-                ))
-            );
+        "/memory" => {
+            handle_memory_command(input, session, theme);
+        }
+        "/compact" => match session.compact_history() {
+            Ok(result) if result.compacted_messages > 0 => {
+                println!(
+                    "{} Compacted {} older message(s): {} -> {} estimated tokens ({} message(s) remaining).",
+                    theme.ok("[ OK ]"),
+                    result.compacted_messages,
+                    result.tokens_before,
+                    result.tokens_after,
+                    session.history.len()
+                );
+            }
+            Ok(result) => {
+                println!(
+                    "{}",
+                    theme.muted(&format!(
+                        "History is already compact ({} message(s), ~{} tokens).",
+                        session.history.len(),
+                        result.tokens_after
+                    ))
+                );
+            }
+            Err(err) => {
+                println!("{} {err}", theme.err("[error]"));
+            }
+        },
+        "/resume" => {
+            handle_resume_command(arg, session, theme);
         }
         other => {
             println!(
@@ -850,6 +917,219 @@ async fn handle_slash_command(
     }
 
     Ok(false)
+}
+
+fn handle_memory_command(input: &str, session: &ChatSession, theme: Theme) {
+    let rest = input.strip_prefix("/memory").unwrap_or("").trim();
+    let mut parts = rest.splitn(3, char::is_whitespace);
+    let sub = parts.next().unwrap_or("").trim();
+
+    match sub {
+        "" | "status" => {
+            println!("{}", theme.violet("Memory & Workspace Instructions"));
+            println!("  session_id:   {}", session.session_id);
+            match &session.workspace_instructions {
+                Some(instr) => println!(
+                    "  ORNESS.md:    {} ({} tok{})",
+                    instr.path,
+                    instr.estimated_tokens,
+                    if instr.truncated { ", truncated" } else { "" }
+                ),
+                None => println!("  ORNESS.md:    none detected"),
+            }
+            match &session.memory_store {
+                Some(store_arc) => match store_arc.lock() {
+                    Ok(guard) => match guard.health_check() {
+                        Ok(health) => {
+                            println!(
+                                "  sqlite_db:    {} (v{}, {} session(s), {} memory note(s))",
+                                health.path,
+                                health.schema_version,
+                                health.session_count,
+                                health.memory_count
+                            );
+                            if let Ok(mems) = guard.list_memories(&session.workspace_root, 10)
+                                && !mems.is_empty()
+                            {
+                                println!("  workspace memories:");
+                                for m in mems {
+                                    println!("    - {}: {}", theme.text(&m.key), m.value);
+                                }
+                            }
+                        }
+                        Err(err) => println!("{} {err}", theme.err("[error]")),
+                    },
+                    Err(_) => println!("{} memory store lock poisoned", theme.err("[error]")),
+                },
+                None => println!("  sqlite_db:    disabled (--no-memory)"),
+            }
+        }
+        "instructions" => match &session.workspace_instructions {
+            Some(instr) => {
+                println!(
+                    "{}",
+                    theme.violet(&format!(
+                        "Workspace Instructions ({} · {} tok)",
+                        instr.path, instr.estimated_tokens
+                    ))
+                );
+                println!("{}", instr.content);
+            }
+            None => println!("{}", theme.muted("No ORNESS.md loaded for this workspace.")),
+        },
+        "list" => match session.require_memory_store() {
+            Ok(store_arc) => match store_arc
+                .lock()
+                .map_err(|_| OrnessError::Memory("memory store lock poisoned".to_string()))
+                .and_then(|g| g.list_memories(&session.workspace_root, 25))
+            {
+                Ok(mems) if mems.is_empty() => {
+                    println!(
+                        "{}",
+                        theme.muted(
+                            "No project memories stored for this workspace. Use `/memory set <key> <value>`."
+                        )
+                    );
+                }
+                Ok(mems) => {
+                    println!(
+                        "{}",
+                        theme.violet(&format!("Project Memories ({})", mems.len()))
+                    );
+                    for m in mems {
+                        println!("  {:<20} {}", theme.text(&m.key), m.value);
+                    }
+                }
+                Err(err) => println!("{} {err}", theme.err("[error]")),
+            },
+            Err(err) => println!("{} {err}", theme.warn("[warn]")),
+        },
+        "set" | "add" => {
+            let key = parts.next().unwrap_or("").trim();
+            let value = parts.next().unwrap_or("").trim();
+            if key.is_empty() || value.is_empty() {
+                println!("{}", theme.warn("Usage: /memory set <key> <value>"));
+                return;
+            }
+            match session.require_memory_store() {
+                Ok(store_arc) => match store_arc
+                    .lock()
+                    .map_err(|_| OrnessError::Memory("memory store lock poisoned".to_string()))
+                    .and_then(|g| g.set_memory(&session.workspace_root, key, value, "user"))
+                {
+                    Ok(saved) => println!(
+                        "{} Saved memory '{}' = {} (secret-redacted).",
+                        theme.ok("[ OK ]"),
+                        saved.key,
+                        saved.value
+                    ),
+                    Err(err) => println!("{} {err}", theme.err("[error]")),
+                },
+                Err(err) => println!("{} {err}", theme.warn("[warn]")),
+            }
+        }
+        "delete" | "rm" => {
+            let key = parts.next().unwrap_or("").trim();
+            if key.is_empty() {
+                println!("{}", theme.warn("Usage: /memory delete <key>"));
+                return;
+            }
+            match session.require_memory_store() {
+                Ok(store_arc) => match store_arc
+                    .lock()
+                    .map_err(|_| OrnessError::Memory("memory store lock poisoned".to_string()))
+                    .and_then(|g| g.delete_memory(&session.workspace_root, key))
+                {
+                    Ok(true) => println!("{} Deleted memory '{key}'.", theme.ok("[ OK ]")),
+                    Ok(false) => {
+                        println!("{}", theme.muted(&format!("No memory found for '{key}'.")))
+                    }
+                    Err(err) => println!("{} {err}", theme.err("[error]")),
+                },
+                Err(err) => println!("{} {err}", theme.warn("[warn]")),
+            }
+        }
+        other => {
+            println!(
+                "{}",
+                theme.warn(&format!(
+                    "Unknown /memory subcommand '{other}'. Use: /memory [status|list|set <k> <v>|delete <k>|instructions]"
+                ))
+            );
+        }
+    }
+}
+
+fn handle_resume_command(arg: Option<&str>, session: &mut ChatSession, theme: Theme) {
+    let store_arc = match session.require_memory_store() {
+        Ok(s) => s,
+        Err(err) => {
+            println!("{} {err}", theme.warn("[warn]"));
+            return;
+        }
+    };
+
+    match arg {
+        None => match store_arc
+            .lock()
+            .map_err(|_| OrnessError::Memory("memory store lock poisoned".to_string()))
+            .and_then(|g| g.list_sessions(Some(&session.workspace_root), 15))
+        {
+            Ok(sessions) if sessions.is_empty() => {
+                println!(
+                    "{}",
+                    theme.muted("No persisted sessions found for this workspace.")
+                );
+            }
+            Ok(sessions) => {
+                println!(
+                    "{}",
+                    theme.violet(&format!(
+                        "Persisted Workspace Sessions ({})",
+                        sessions.len()
+                    ))
+                );
+                for s in sessions {
+                    let active = if s.id == session.session_id { " *" } else { "" };
+                    println!(
+                        "  {:<18} turns={:<3} model={:<14} {}{}",
+                        theme.text(&s.id),
+                        s.turn_count,
+                        s.profile_id,
+                        s.title,
+                        theme.ok(active)
+                    );
+                }
+                println!(
+                    "{}",
+                    theme.muted("Use `/resume <id>` or `/resume latest` to restore a session.")
+                );
+            }
+            Err(err) => println!("{} {err}", theme.err("[error]")),
+        },
+        Some(selector) => match store_arc
+            .lock()
+            .map_err(|_| OrnessError::Memory("memory store lock poisoned".to_string()))
+            .and_then(|g| g.resolve_session(selector, Some(&session.workspace_root)))
+        {
+            Ok(Some(loaded)) => {
+                let turns = loaded.record.turn_count;
+                let msgs = loaded.messages.len();
+                let id = loaded.record.id.clone();
+                session.restore_session(loaded);
+                println!(
+                    "{} Resumed session '{}' ({turns} turn(s), {msgs} message(s)).",
+                    theme.ok("[ OK ]"),
+                    id
+                );
+            }
+            Ok(None) => println!(
+                "{}",
+                theme.warn(&format!("No session found matching '{selector}'."))
+            ),
+            Err(err) => println!("{} {err}", theme.err("[error]")),
+        },
+    }
 }
 
 fn print_colored_diff(diff: &str, theme: Theme) {

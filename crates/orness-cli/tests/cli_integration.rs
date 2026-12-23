@@ -12,9 +12,17 @@ fn orness_bin() -> &'static str {
 fn cli_mock_doctor_profiles_config_and_single_prompt() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = tempfile::tempdir()?;
 
+    let db_path = tmp.path().join("test-memory.db");
     let doctor = Command::new(orness_bin())
         .current_dir(tmp.path())
-        .args(["--provider", "mock", "doctor", "--json"])
+        .args([
+            "--provider",
+            "mock",
+            "--memory-db",
+            &db_path.display().to_string(),
+            "doctor",
+            "--json",
+        ])
         .output()?;
     assert!(
         doctor.status.success(),
@@ -32,6 +40,9 @@ fn cli_mock_doctor_profiles_config_and_single_prompt() -> Result<(), Box<dyn std
     assert!(check_names.contains(&"security"));
     assert!(check_names.contains(&"terminal"));
     assert!(check_names.contains(&"git"));
+    assert!(check_names.contains(&"context"));
+    assert!(check_names.contains(&"instructions"));
+    assert!(check_names.contains(&"memory"));
 
     let profiles = Command::new(orness_bin())
         .current_dir(tmp.path())
@@ -64,6 +75,7 @@ fn cli_mock_doctor_profiles_config_and_single_prompt() -> Result<(), Box<dyn std
             "--model",
             "nim-2-coder",
             "--readonly",
+            "--no-memory",
             "hello world",
         ])
         .output()?;
@@ -141,6 +153,7 @@ async fn cli_ollama_wiremock_models_and_streaming_payload() -> Result<(), Box<dy
     let url2 = server.uri();
     let chat_out = tokio::task::spawn_blocking(move || {
         Command::new(orness_bin())
+            .env("ORNESS_NO_MEMORY", "1")
             .args([
                 "--ollama-url",
                 &url2,
@@ -207,6 +220,7 @@ async fn cli_agent_text_structured_wiremock_end_to_end() -> Result<(), Box<dyn s
     let ws_path = ws.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(orness_bin())
+            .env("ORNESS_NO_MEMORY", "1")
             .args([
                 "--ollama-url",
                 &url,
@@ -291,6 +305,7 @@ async fn cli_agent_native_tool_call_wiremock_end_to_end() -> Result<(), Box<dyn 
     let ws_path = ws.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(orness_bin())
+            .env("ORNESS_NO_MEMORY", "1")
             .args([
                 "--ollama-url",
                 &url,
@@ -357,6 +372,7 @@ fn cli_agent_mock_readonly_smoke() -> Result<(), Box<dyn std::error::Error>> {
     let ws = tempfile::tempdir()?;
     let out = Command::new(orness_bin())
         .current_dir(ws.path())
+        .env("ORNESS_NO_MEMORY", "1")
         .args([
             "--provider",
             "mock",
@@ -431,6 +447,7 @@ async fn cli_phase3_workspace_auto_edits_file_and_runs_command()
     let ws_path = ws.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(orness_bin())
+            .env("ORNESS_NO_MEMORY", "1")
             .args([
                 "--ollama-url",
                 &url,
@@ -511,6 +528,7 @@ async fn cli_phase3_review_mode_interactive_deny_and_approve()
         let choice = stdin_choice.to_string();
         let out = tokio::task::spawn_blocking(move || -> std::io::Result<std::process::Output> {
             let mut child = Command::new(orness_bin())
+                .env("ORNESS_NO_MEMORY", "1")
                 .args([
                     "--ollama-url",
                     &url,
@@ -597,6 +615,7 @@ async fn cli_phase3_readonly_blocks_edit_file() -> Result<(), Box<dyn std::error
     let ws_path = ws.path().to_path_buf();
     let out = tokio::task::spawn_blocking(move || {
         Command::new(orness_bin())
+            .env("ORNESS_NO_MEMORY", "1")
             .args([
                 "--ollama-url",
                 &url,
@@ -632,7 +651,7 @@ fn cli_phase3_repl_slash_commands() -> Result<(), Box<dyn std::error::Error>> {
     let ws = tempfile::tempdir()?;
     let mut child = Command::new(orness_bin())
         .current_dir(ws.path())
-        .args(["--provider", "mock", "--no-color"])
+        .args(["--provider", "mock", "--no-memory", "--no-color"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -649,12 +668,224 @@ fn cli_phase3_repl_slash_commands() -> Result<(), Box<dyn std::error::Error>> {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout)?;
-    assert!(stdout.contains("Registered Tools (14 total"));
+    assert!(stdout.contains("Registered Tools (15 total"));
+    assert!(stdout.contains("repo_map"));
     assert!(stdout.contains("edit_file"));
     assert!(stdout.contains("run_command"));
     assert!(stdout.contains("git_checkpoint"));
     assert!(stdout.contains("Permission mode set to 'workspace-auto'"));
     assert!(stdout.contains("application-layer only"));
     assert!(stdout.contains("no in-session edits available to undo"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cli_phase4_orness_md_injection_and_sqlite_session_resume()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ws = tempfile::tempdir()?;
+    let db_dir = tempfile::tempdir()?;
+    let db_path = db_dir.path().join("phase4.db");
+
+    std::fs::create_dir_all(ws.path().join("src"))?;
+    std::fs::write(
+        ws.path().join("src/calculator.rs"),
+        "pub fn multiply_values(a: i32, b: i32) -> i32 { a * b }\n",
+    )?;
+    std::fs::write(
+        ws.path().join("ORNESS.md"),
+        "Project rule: always mention calculator module.\n",
+    )?;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/tags"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "models": [{ "name": "hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M" }]
+        })))
+        .mount(&server)
+        .await;
+
+    let turn1 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Found multiply_values in calculator module.\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":120,\"eval_count\":12}\n"
+    );
+    let turn2 = concat!(
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Continuing from prior turn in calculator module.\"},\"done\":false}\n",
+        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":150,\"eval_count\":14}\n"
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(turn1, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(turn2, "application/x-ndjson"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let url = server.uri();
+    let ws_path = ws.path().to_path_buf();
+    let db_str = db_path.display().to_string();
+
+    // First run: persists session + injects ORNESS.md and Tree-sitter repo map.
+    let url1 = url.clone();
+    let ws1 = ws_path.clone();
+    let db1 = db_str.clone();
+    let out1 = tokio::task::spawn_blocking(move || {
+        Command::new(orness_bin())
+            .args([
+                "--ollama-url",
+                &url1,
+                "--model",
+                "nim-2-coder",
+                "--agent",
+                "--readonly",
+                "--workspace",
+                &ws1.display().to_string(),
+                "--memory-db",
+                &db1,
+                "--no-color",
+                "Inspect multiply_values",
+            ])
+            .output()
+    })
+    .await??;
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let stderr1 = String::from_utf8(out1.stderr)?;
+    assert!(stderr1.contains("[context] indexed"));
+
+    // Second run with `--resume`: restores turn 1 history from SQLite!
+    let url2 = url.clone();
+    let ws2 = ws_path.clone();
+    let db2 = db_str.clone();
+    let out2 = tokio::task::spawn_blocking(move || {
+        Command::new(orness_bin())
+            .args([
+                "--ollama-url",
+                &url2,
+                "--model",
+                "nim-2-coder",
+                "--agent",
+                "--readonly",
+                "--workspace",
+                &ws2.display().to_string(),
+                "--memory-db",
+                &db2,
+                "--resume",
+                "--no-color",
+                "Follow up question",
+            ])
+            .output()
+    })
+    .await??;
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let stderr2 = String::from_utf8(out2.stderr)?;
+    assert!(stderr2.contains("[session] resumed"));
+
+    let reqs = server.received_requests().await.unwrap_or_default();
+    let chat_reqs: Vec<Value> = reqs
+        .into_iter()
+        .filter(|r| r.url.path() == "/api/chat")
+        .filter_map(|r| serde_json::from_slice(&r.body).ok())
+        .collect();
+    assert_eq!(chat_reqs.len(), 2);
+
+    // Turn 1 system prompt includes ORNESS.md instructions and Tree-sitter symbol map.
+    let sys1 = chat_reqs[0]["messages"][0]["content"]
+        .as_str()
+        .unwrap_or("");
+    assert!(sys1.contains("always mention calculator module"));
+    assert!(sys1.contains("multiply_values"));
+
+    // Turn 2 messages include resumed turn 1 history!
+    let msgs2 = chat_reqs[1]["messages"]
+        .as_array()
+        .ok_or("missing messages in turn 2")?;
+    assert!(
+        msgs2.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("Inspect multiply_values"))
+        }),
+        "expected resumed turn 1 prompt in turn 2 request: {msgs2:?}"
+    );
+
+    // `--resume` combined with `--no-memory` must fail cleanly.
+    let ws3 = ws_path.clone();
+    let err_out = tokio::task::spawn_blocking(move || {
+        Command::new(orness_bin())
+            .args([
+                "--provider",
+                "mock",
+                "--workspace",
+                &ws3.display().to_string(),
+                "--no-memory",
+                "--resume",
+            ])
+            .output()
+    })
+    .await??;
+    assert!(!err_out.status.success());
+    Ok(())
+}
+
+#[test]
+fn cli_phase4_repl_memory_compact_and_resume_commands() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws = tempfile::tempdir()?;
+    let db_dir = tempfile::tempdir()?;
+    let db_path = db_dir.path().join("repl.db");
+    std::fs::write(
+        ws.path().join("ORNESS.md"),
+        "Follow Rust 1.85 MSRV rules.\n",
+    )?;
+
+    let mut child = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args([
+            "--provider",
+            "mock",
+            "--memory-db",
+            &db_path.display().to_string(),
+            "--no-color",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(
+            b"/memory\n/memory instructions\n/memory set build_cmd cargo test --workspace with secret ghp_123456789012345678901234\n/memory list\nFirst prompt\nSecond prompt\nThird prompt\n/compact\n/resume\n/resume latest\n/memory delete build_cmd\n/exit\n",
+        )?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout)?;
+    assert!(stdout.contains("Follow Rust 1.85 MSRV rules."));
+    assert!(stdout.contains("Saved memory 'build_cmd'"));
+    assert!(stdout.contains("[REDACTED:github_token]"));
+    assert!(!stdout.contains("ghp_123456789012345678901234"));
+    assert!(stdout.contains("Compacted"));
+    assert!(stdout.contains("Persisted Workspace Sessions"));
+    assert!(stdout.contains("Resumed session"));
+    assert!(stdout.contains("Deleted memory 'build_cmd'"));
     Ok(())
 }

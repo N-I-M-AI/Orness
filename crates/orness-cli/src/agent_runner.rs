@@ -32,7 +32,7 @@ pub async fn run_agent_turn(
         session.terminal_config.clone(),
         Arc::clone(&session.checkpoints),
     );
-    let registry = Arc::new(ToolRegistry::with_phase3_defaults());
+    let registry = Arc::new(ToolRegistry::with_phase4_defaults());
     let engine = AgentEngine::new(provider, registry, tool_ctx);
 
     let run_cfg = AgentRunConfig {
@@ -44,6 +44,10 @@ pub async fn run_agent_turn(
         enable_thinking: session.enable_thinking,
         agent: session.agent_config.clone(),
         prior_history: session.history.clone(),
+        workspace_instructions: session.instructions_block(),
+        project_memories: session.project_memories_block(128),
+        inject_repo_context: session.inject_repo_context,
+        auto_compact_threshold_pct: session.memory_config.auto_compact_threshold_pct,
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -174,6 +178,36 @@ pub async fn run_agent_turn(
                         stderr,
                         "{}",
                         theme.warn(&format!("  [recovery:{kind}] {}", redact_secrets(&message)))
+                    );
+                }
+                AgentEvent::ContextInjected {
+                    indexed_files,
+                    total_symbols,
+                    selected_files,
+                    repo_tokens,
+                    instructions_tokens,
+                    memory_tokens,
+                } => {
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        theme.muted(&format!(
+                            "[context] indexed {indexed_files} file(s), {total_symbols} symbol(s) · selected {selected_files} ({repo_tokens} tok) · instructions={instructions_tokens} tok · memory={memory_tokens} tok"
+                        ))
+                    );
+                }
+                AgentEvent::ContextCompacted {
+                    compacted_messages,
+                    tokens_before,
+                    tokens_after,
+                    ..
+                } => {
+                    let _ = writeln!(
+                        stderr,
+                        "{}",
+                        theme.warn(&format!(
+                            "  [context] compacted {compacted_messages} older message(s) ({tokens_before} -> {tokens_after} tok)"
+                        ))
                     );
                 }
                 AgentEvent::ContextTrimmed {

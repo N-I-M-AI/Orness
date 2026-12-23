@@ -4,6 +4,7 @@ pub mod find_files;
 pub mod git_tools;
 pub mod list_directory;
 pub mod read_file;
+pub mod repo_map;
 pub mod run_command;
 pub mod search_code;
 pub mod write_file;
@@ -16,6 +17,7 @@ pub use git_tools::{
 };
 pub use list_directory::ListDirectoryTool;
 pub use read_file::ReadFileTool;
+pub use repo_map::RepoMapTool;
 pub use run_command::RunCommandTool;
 pub use search_code::SearchCodeTool;
 pub use write_file::WriteFileTool;

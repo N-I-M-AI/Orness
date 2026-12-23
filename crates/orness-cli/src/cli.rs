@@ -51,6 +51,33 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub workspace: Option<PathBuf>,
 
+    /// Resume the latest workspace session (or a specific session ID / unique prefix).
+    #[arg(
+        long,
+        global = true,
+        num_args = 0..=1,
+        default_missing_value = "latest",
+        value_name = "SESSION_ID",
+        conflicts_with = "session"
+    )]
+    pub resume: Option<String>,
+
+    /// Bind or resume a specific session identifier.
+    #[arg(long, global = true, value_name = "SESSION_ID")]
+    pub session: Option<String>,
+
+    /// Disable SQLite session persistence and project memory for this invocation.
+    #[arg(long, global = true)]
+    pub no_memory: bool,
+
+    /// Override the local SQLite memory database file path.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub memory_db: Option<PathBuf>,
+
+    /// Disable automatic Tree-sitter repository context injection in agent mode.
+    #[arg(long, global = true)]
+    pub no_repo_context: bool,
+
     /// Override the context window token limit (minimum 512).
     #[arg(long, global = true)]
     pub context_window: Option<u32>,
@@ -199,6 +226,29 @@ mod tests {
         assert!(
             Cli::try_parse_from(["orness", "--readonly", "--permission-mode", "review"]).is_err()
         );
+
+        let res_latest = Cli::try_parse_from(["orness", "--resume"])?;
+        assert_eq!(res_latest.resume.as_deref(), Some("latest"));
+
+        let res_id = Cli::try_parse_from(["orness", "--resume", "s-abc", "Continue task"])?;
+        assert_eq!(res_id.resume.as_deref(), Some("s-abc"));
+        assert_eq!(res_id.prompt.as_deref(), Some("Continue task"));
+
+        let sess = Cli::try_parse_from([
+            "orness",
+            "--session",
+            "custom-1",
+            "--memory-db",
+            "/tmp/orness.db",
+            "--no-repo-context",
+        ])?;
+        assert_eq!(sess.session.as_deref(), Some("custom-1"));
+        assert_eq!(sess.memory_db, Some(PathBuf::from("/tmp/orness.db")));
+        assert!(sess.no_repo_context);
+
+        let no_mem = Cli::try_parse_from(["orness", "--no-memory"])?;
+        assert!(no_mem.no_memory);
+        assert!(Cli::try_parse_from(["orness", "--resume", "--session", "x"]).is_err());
         Ok(())
     }
 }

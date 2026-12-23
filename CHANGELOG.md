@@ -2,6 +2,22 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 4: Context and Memory (2026-12-23)
+
+### Added
+- `orness-core`: added `MemoryConfig` (`[memory]` TOML section with `enabled`, `db_path`, `instructions_max_tokens`, `auto_compact_threshold_pct`, `ORNESS_MEMORY_DB` & `ORNESS_NO_MEMORY` env overrides, and validation) plus `OrnessError::{Context, Memory}` variants.
+- `orness-context`: new crate providing `.gitignore`- and `WorkspacePolicy`-compliant repository indexing (`RepoIndex`), Tree-sitter symbol extraction across Rust (`tree-sitter-rust 0.24.2`), Python (`tree-sitter-python 0.25.0`), TypeScript/TSX (`tree-sitter-typescript 0.23.2`), JavaScript (`tree-sitter-javascript 0.25.0`), and Java (`tree-sitter-java 0.23.5`), token-aware relevance scoring and focused snippets (`select_relevant_context`), and automatic/manual conversation compaction (`compact_conversation`, `should_auto_compact`).
+- `orness-memory`: new crate providing secret-redacted local SQLite persistence (`MemoryStore` backed by `rusqlite 0.39.0` bundled) for sessions, conversation turns, and workspace project memories, prefix/`latest` session resumption, and `WorkspacePolicy`-enforced bounded `ORNESS.md` / `.orness/ORNESS.md` instruction loading (`load_workspace_instructions`).
+- `orness-tools`: added read-only `repo_map` tool (`RepoMapTool`) and `ToolRegistry::with_phase4_defaults()` (15 registered tools, all fitting within the default 512-token `tool_definitions_tokens` budget).
+- `orness-agent`: integrated automatic repository map, `ORNESS.md`, and project memory injection (`AgentEvent::ContextInjected`) plus automatic context compaction (`AgentEvent::ContextCompacted`) into `AgentEngine`.
+- `orness-cli`: added `--resume [id]`, `--session <id>`, `--no-memory`, `--memory-db <path>`, and `--no-repo-context` CLI flags; implemented REPL `/memory`, `/compact`, and `/resume` commands; persisted sessions incrementally to SQLite; and added `context`, `instructions`, and `memory` checks to `orness doctor`.
+- Expanded deterministic `MockProvider` / `wiremock` / `tempfile` test suite from 55 to 66 passing tests across 10 crates.
+
+### Changed
+- Added MSRV 1.85-verified dependencies (`rusqlite 0.39.0` bundled, `tree-sitter 0.25.10`, `tree-sitter-rust 0.24.2`, `tree-sitter-python 0.25.0`, `tree-sitter-typescript 0.23.2`, `tree-sitter-javascript 0.25.0`, `tree-sitter-java 0.23.5`) in root `Cargo.toml` and `Cargo.lock`.
+- Updated `MockProvider` health version to `"mock-phase4"` and fallback copy for Phase 4.
+- Updated `orness.example.toml` with the `[memory]` configuration section.
+
 ## [0.1.0] — Phase 3: Editing and Execution (2026-12-23)
 
 ### Added

@@ -1,4 +1,4 @@
-# ORNESS — Example Configuration (Phase 3)
+# ORNESS — Example Configuration (Phase 4)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -48,6 +48,13 @@ max_timeout_secs = 120
 max_output_bytes = 4096
 # Optional shell override (defaults to `sh` on Unix, `cmd` on Windows)
 # shell = "/bin/sh"
+
+[memory]
+enabled = true
+# Optional SQLite database path override (defaults to OS local data dir: orness/memory.db)
+# db_path = "/path/to/memory.db"
+instructions_max_tokens = 256
+auto_compact_threshold_pct = 80
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off

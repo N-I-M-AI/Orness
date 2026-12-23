@@ -3,10 +3,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use orness_context::{
+    CompactionConfig, IndexConfig, RepoIndex, SelectionConfig, compact_conversation,
+    select_relevant_context, should_auto_compact,
+};
 use orness_core::{
     AgentConfig, ChatMessage, ChatRequest, ChatResponse, CompletionMeta, ContextBudget,
     FinishReason, GenerationParams, InferenceProvider, ModelProfile, OrnessError, PermissionMode,
-    Result, Role, StreamEvent, ToolCall, ToolCallProtocol,
+    Result, Role, StreamEvent, ToolCall, ToolCallProtocol, estimate_tokens, truncate_utf8_bytes,
 };
 use orness_security::{ApprovalDecision, PolicyCheck};
 use orness_tools::{ToolContext, ToolRegistry};
@@ -17,8 +21,8 @@ use tracing::{debug, warn};
 use crate::guards::{LoopGuard, RepeatCheck, trim_messages_with_goal};
 use crate::parser::{ParsedTurn, parse_model_response};
 use crate::prompt::{
-    build_agent_system_prompt_for_mode, format_tool_observation, malformed_call_repair_prompt,
-    repeated_action_repair_prompt,
+    build_agent_system_prompt_for_mode, format_tool_observation, format_workspace_context_block,
+    malformed_call_repair_prompt, repeated_action_repair_prompt,
 };
 use crate::state::{
     AgentEvent, AgentResult, AgentRunSummary, AgentState, AgentStopReason, RecoveryKind,
@@ -38,6 +42,14 @@ pub struct AgentRunConfig {
     pub enable_thinking: Option<bool>,
     pub agent: AgentConfig,
     pub prior_history: Vec<ChatMessage>,
+    /// Optional bounded `ORNESS.md` workspace instructions to inject into the system prompt.
+    pub workspace_instructions: Option<String>,
+    /// Optional bounded project memory block to inject into the system prompt.
+    pub project_memories: Option<String>,
+    /// Whether to index the workspace and inject a compact Tree-sitter repository map.
+    pub inject_repo_context: bool,
+    /// Input-budget utilization threshold (50..=100%) that triggers automatic context compaction.
+    pub auto_compact_threshold_pct: u8,
 }
 
 /// Bounded, observable Phase 3 agent execution engine with permission gating and approvals.
@@ -101,12 +113,116 @@ impl AgentEngine {
             },
         );
 
-        let system_prompt = build_agent_system_prompt_for_mode(
+        let mut system_prompt = build_agent_system_prompt_for_mode(
             &cfg.profile,
             &self.tools,
             &cfg.budget,
             cfg.permission_mode,
         );
+
+        let base_system_tokens = ChatMessage::system(&system_prompt).estimated_tokens();
+        let goal_tokens = ChatMessage::user(goal).estimated_tokens();
+        let headroom = cfg.budget.input_budget().saturating_sub(
+            base_system_tokens
+                .saturating_add(goal_tokens)
+                .saturating_add(128),
+        );
+        let context_cap = cfg.budget.repo_tokens.min(headroom);
+
+        if context_cap >= 32
+            && (cfg.inject_repo_context
+                || cfg.workspace_instructions.is_some()
+                || cfg.project_memories.is_some())
+        {
+            let mut remaining_ctx = context_cap;
+
+            let bounded_instructions = cfg
+                .workspace_instructions
+                .as_deref()
+                .map(|raw| bound_text_tokens(raw, remaining_ctx.min(256)))
+                .filter(|s| !s.is_empty());
+            let instructions_tokens = bounded_instructions
+                .as_deref()
+                .map(estimate_tokens)
+                .unwrap_or(0);
+            remaining_ctx = remaining_ctx.saturating_sub(instructions_tokens);
+
+            let bounded_memories = cfg
+                .project_memories
+                .as_deref()
+                .map(|raw| bound_text_tokens(raw, remaining_ctx.min(128)))
+                .filter(|s| !s.is_empty());
+            let memory_tokens = bounded_memories
+                .as_deref()
+                .map(estimate_tokens)
+                .unwrap_or(0);
+            remaining_ctx = remaining_ctx.saturating_sub(memory_tokens);
+
+            let mut indexed_files = 0_usize;
+            let mut total_symbols = 0_usize;
+            let mut selected_files = 0_usize;
+            let mut repo_tokens = 0_u32;
+
+            let repo_map_rendered = if cfg.inject_repo_context && remaining_ctx >= 32 {
+                let policy = Arc::clone(&self.tool_ctx.policy);
+                let goal_owned = goal.to_string();
+                let repo_budget = remaining_ctx;
+                let selection_res = tokio::task::spawn_blocking(move || {
+                    RepoIndex::build(&policy, &IndexConfig::default()).map(|index| {
+                        select_relevant_context(
+                            &index,
+                            &goal_owned,
+                            repo_budget,
+                            &SelectionConfig::default(),
+                            Some(&policy),
+                        )
+                    })
+                })
+                .await;
+
+                match selection_res {
+                    Ok(Ok(sel)) if !sel.rendered.is_empty() => {
+                        indexed_files = sel.total_indexed_files;
+                        total_symbols = sel.total_indexed_symbols;
+                        selected_files = sel.selected_files.len();
+                        repo_tokens = sel.estimated_tokens;
+                        Some(sel.rendered)
+                    }
+                    Ok(Ok(_)) => None,
+                    Ok(Err(err)) => {
+                        debug!(error = %err, "skipping automatic repo context injection");
+                        None
+                    }
+                    Err(err) => {
+                        debug!(error = %err, "repo context indexing task failed");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            if let Some(context_block) = format_workspace_context_block(
+                bounded_instructions.as_deref(),
+                bounded_memories.as_deref(),
+                repo_map_rendered.as_deref(),
+            ) {
+                system_prompt.push_str("\n\n");
+                system_prompt.push_str(&context_block);
+                emit(
+                    &events,
+                    AgentEvent::ContextInjected {
+                        indexed_files,
+                        total_symbols,
+                        selected_files,
+                        repo_tokens,
+                        instructions_tokens,
+                        memory_tokens,
+                    },
+                );
+            }
+        }
+
         let mut messages: Vec<ChatMessage> = Vec::new();
         messages.push(ChatMessage::system(system_prompt));
 
@@ -197,6 +313,34 @@ impl AgentEngine {
                 &mut state_history,
                 &events,
             );
+
+            let compact_threshold = cfg.auto_compact_threshold_pct.clamp(50, 100);
+            if should_auto_compact(&messages, &cfg.budget, compact_threshold) {
+                match compact_conversation(
+                    &messages,
+                    &cfg.budget,
+                    goal_idx,
+                    &CompactionConfig::default(),
+                ) {
+                    Ok(compacted) if compacted.compacted_messages > 0 => {
+                        emit(
+                            &events,
+                            AgentEvent::ContextCompacted {
+                                iteration,
+                                compacted_messages: compacted.compacted_messages,
+                                tokens_before: compacted.tokens_before,
+                                tokens_after: compacted.tokens_after,
+                            },
+                        );
+                        messages = compacted.messages;
+                        goal_idx = compacted.goal_idx;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        debug!(iteration, error = %err, "compaction deferred to hard trimmer");
+                    }
+                }
+            }
 
             let (trimmed_messages, dropped, new_goal_idx) =
                 match trim_messages_with_goal(&messages, &cfg.budget, goal_idx) {
@@ -1321,6 +1465,26 @@ fn push_observation(
             messages.push(ChatMessage::user(observation));
         }
     }
+}
+
+fn bound_text_tokens(text: &str, max_tokens: u32) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_tokens == 0 {
+        return String::new();
+    }
+    if estimate_tokens(trimmed) <= max_tokens {
+        return trimmed.to_string();
+    }
+    let mut current = trimmed.to_string();
+    let mut byte_cap = (max_tokens as usize).saturating_mul(4).max(32);
+    while estimate_tokens(&current) > max_tokens && byte_cap >= 16 {
+        current = truncate_utf8_bytes(&current, byte_cap).0;
+        if estimate_tokens(&current) <= max_tokens {
+            break;
+        }
+        byte_cap = byte_cap.saturating_mul(3) / 4;
+    }
+    current
 }
 
 fn trim_prior_history(history: &[ChatMessage], history_budget: u32) -> Vec<ChatMessage> {
