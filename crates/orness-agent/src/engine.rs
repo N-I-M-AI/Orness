@@ -8,6 +8,7 @@ use orness_core::{
     FinishReason, GenerationParams, InferenceProvider, ModelProfile, OrnessError, PermissionMode,
     Result, Role, StreamEvent, ToolCall, ToolCallProtocol,
 };
+use orness_security::{ApprovalDecision, PolicyCheck};
 use orness_tools::{ToolContext, ToolRegistry};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -16,7 +17,7 @@ use tracing::{debug, warn};
 use crate::guards::{LoopGuard, RepeatCheck, trim_messages_with_goal};
 use crate::parser::{ParsedTurn, parse_model_response};
 use crate::prompt::{
-    build_agent_system_prompt, format_tool_observation, malformed_call_repair_prompt,
+    build_agent_system_prompt_for_mode, format_tool_observation, malformed_call_repair_prompt,
     repeated_action_repair_prompt,
 };
 use crate::state::{
@@ -39,7 +40,7 @@ pub struct AgentRunConfig {
     pub prior_history: Vec<ChatMessage>,
 }
 
-/// Bounded, observable Phase 2 read-only agent execution engine.
+/// Bounded, observable Phase 3 agent execution engine with permission gating and approvals.
 pub struct AgentEngine {
     provider: Arc<dyn InferenceProvider>,
     tools: Arc<ToolRegistry>,
@@ -70,7 +71,7 @@ impl AgentEngine {
         }
     }
 
-    /// Executes a bounded read-only agent loop for `goal`, streaming structured [`AgentEvent`]s.
+    /// Executes a bounded agent loop for `goal`, streaming structured [`AgentEvent`]s.
     pub async fn run(
         &self,
         goal: &str,
@@ -80,6 +81,11 @@ impl AgentEngine {
     ) -> Result<AgentResult> {
         cfg.agent.validate()?;
         cfg.budget.validate()?;
+
+        // Keep permission policy mode aligned with run configuration.
+        self.tool_ctx
+            .permission_policy
+            .set_mode(cfg.permission_mode);
 
         let run_started = Instant::now();
         let total_deadline = run_started + Duration::from_secs(cfg.agent.total_timeout_secs);
@@ -95,7 +101,12 @@ impl AgentEngine {
             },
         );
 
-        let system_prompt = build_agent_system_prompt(&cfg.profile, &self.tools, &cfg.budget);
+        let system_prompt = build_agent_system_prompt_for_mode(
+            &cfg.profile,
+            &self.tools,
+            &cfg.budget,
+            cfg.permission_mode,
+        );
         let mut messages: Vec<ChatMessage> = Vec::new();
         messages.push(ChatMessage::system(system_prompt));
 
@@ -122,7 +133,7 @@ impl AgentEngine {
 
         let native_tools = match cfg.profile.tool_call_protocol {
             ToolCallProtocol::Native | ToolCallProtocol::NativeWithTextFallback => {
-                self.tools.definitions()
+                self.tools.definitions_for_mode(cfg.permission_mode)
             }
             ToolCallProtocol::TextStructured => Vec::new(),
         };
@@ -593,17 +604,356 @@ impl AgentEngine {
                         }
 
                         let mut bounded_ctx = self.tool_ctx.clone();
+                        bounded_ctx.permission_mode = cfg.permission_mode;
                         bounded_ctx.limits.execution_timeout =
                             bounded_ctx.limits.execution_timeout.min(remaining_total);
                         bounded_ctx.limits.max_output_bytes = obs_byte_cap;
 
                         let tool_started = Instant::now();
+                        let prep_res = self
+                            .tools
+                            .prepare_approval(&call.name, &call.arguments, &bounded_ctx)
+                            .await;
+
+                        let grant = match prep_res {
+                            Ok(None) => None,
+                            Ok(Some(approval_req)) => {
+                                match bounded_ctx.permission_policy.evaluate(&approval_req) {
+                                    PolicyCheck::Denied { reason } => {
+                                        emit(
+                                            &events,
+                                            AgentEvent::ApprovalDecided {
+                                                iteration,
+                                                request_id: approval_req.id.clone(),
+                                                tool_name: call.name.clone(),
+                                                decision: ApprovalDecision::Deny,
+                                            },
+                                        );
+                                        emit(
+                                            &events,
+                                            AgentEvent::RecoveryTriggered {
+                                                iteration,
+                                                kind: RecoveryKind::PermissionDenied,
+                                                message: reason.clone(),
+                                            },
+                                        );
+                                        let err_summary = format!(
+                                            "permission denied in {} mode: {reason}",
+                                            cfg.permission_mode
+                                        );
+                                        let (obs, truncated) = format_tool_observation(
+                                            &call.name,
+                                            false,
+                                            false,
+                                            &err_summary,
+                                            obs_byte_cap,
+                                        );
+                                        push_observation(&mut messages, origin, &call, obs);
+                                        emit(
+                                            &events,
+                                            AgentEvent::ToolCallCompleted {
+                                                iteration,
+                                                tool_name: call.name.clone(),
+                                                summary: err_summary.clone(),
+                                                truncated,
+                                                duration_ms: tool_started.elapsed().as_millis()
+                                                    as u64,
+                                                ok: false,
+                                            },
+                                        );
+                                        tool_records.push(ToolCallRecord {
+                                            iteration,
+                                            tool_name: call.name,
+                                            arguments: call.arguments,
+                                            origin,
+                                            ok: false,
+                                            summary: err_summary,
+                                            truncated,
+                                            duration_ms: tool_started.elapsed().as_millis() as u64,
+                                        });
+                                        continue;
+                                    }
+                                    PolicyCheck::Allowed { via_session } => {
+                                        match bounded_ctx
+                                            .permission_policy
+                                            .authorize(
+                                                &approval_req,
+                                                bounded_ctx.approval_handler.as_ref(),
+                                                cancel.child_token(),
+                                            )
+                                            .await
+                                        {
+                                            Ok(grant) => {
+                                                emit(
+                                                    &events,
+                                                    AgentEvent::ApprovalDecided {
+                                                        iteration,
+                                                        request_id: approval_req.id.clone(),
+                                                        tool_name: call.name.clone(),
+                                                        decision: if via_session {
+                                                            ApprovalDecision::AllowSession
+                                                        } else {
+                                                            ApprovalDecision::AllowOnce
+                                                        },
+                                                    },
+                                                );
+                                                Some(grant)
+                                            }
+                                            Err(OrnessError::Cancelled) => {
+                                                transition(
+                                                    &mut current_state,
+                                                    AgentState::Cancelled,
+                                                    iteration,
+                                                    &mut state_history,
+                                                    &events,
+                                                );
+                                                emit_finished(
+                                                    &events,
+                                                    AgentStopReason::Cancelled,
+                                                    iteration,
+                                                    tool_records.len(),
+                                                    total_prompt_tokens,
+                                                    total_completion_tokens,
+                                                    run_started,
+                                                );
+                                                return Err(OrnessError::Cancelled);
+                                            }
+                                            Err(err) => {
+                                                let msg = err.to_string();
+                                                let (obs, truncated) = format_tool_observation(
+                                                    &call.name,
+                                                    false,
+                                                    false,
+                                                    &msg,
+                                                    obs_byte_cap,
+                                                );
+                                                push_observation(&mut messages, origin, &call, obs);
+                                                tool_records.push(ToolCallRecord {
+                                                    iteration,
+                                                    tool_name: call.name,
+                                                    arguments: call.arguments,
+                                                    origin,
+                                                    ok: false,
+                                                    summary: msg,
+                                                    truncated,
+                                                    duration_ms: tool_started.elapsed().as_millis()
+                                                        as u64,
+                                                });
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    PolicyCheck::RequiresApproval => {
+                                        transition(
+                                            &mut current_state,
+                                            AgentState::AwaitingApproval,
+                                            iteration,
+                                            &mut state_history,
+                                            &events,
+                                        );
+                                        emit(
+                                            &events,
+                                            AgentEvent::ApprovalRequested {
+                                                iteration,
+                                                request: approval_req.clone(),
+                                            },
+                                        );
+                                        match bounded_ctx
+                                            .permission_policy
+                                            .authorize(
+                                                &approval_req,
+                                                bounded_ctx.approval_handler.as_ref(),
+                                                cancel.child_token(),
+                                            )
+                                            .await
+                                        {
+                                            Ok(grant) => {
+                                                emit(
+                                                    &events,
+                                                    AgentEvent::ApprovalDecided {
+                                                        iteration,
+                                                        request_id: approval_req.id.clone(),
+                                                        tool_name: call.name.clone(),
+                                                        decision: grant.decision(),
+                                                    },
+                                                );
+                                                Some(grant)
+                                            }
+                                            Err(OrnessError::Cancelled) => {
+                                                transition(
+                                                    &mut current_state,
+                                                    AgentState::Cancelled,
+                                                    iteration,
+                                                    &mut state_history,
+                                                    &events,
+                                                );
+                                                emit_finished(
+                                                    &events,
+                                                    AgentStopReason::Cancelled,
+                                                    iteration,
+                                                    tool_records.len(),
+                                                    total_prompt_tokens,
+                                                    total_completion_tokens,
+                                                    run_started,
+                                                );
+                                                return Err(OrnessError::Cancelled);
+                                            }
+                                            Err(err @ OrnessError::ApprovalDenied { .. }) => {
+                                                let msg = err.to_string();
+                                                emit(
+                                                    &events,
+                                                    AgentEvent::ApprovalDecided {
+                                                        iteration,
+                                                        request_id: approval_req.id.clone(),
+                                                        tool_name: call.name.clone(),
+                                                        decision: ApprovalDecision::Deny,
+                                                    },
+                                                );
+                                                emit(
+                                                    &events,
+                                                    AgentEvent::RecoveryTriggered {
+                                                        iteration,
+                                                        kind: RecoveryKind::ApprovalDenied,
+                                                        message: msg.clone(),
+                                                    },
+                                                );
+                                                let (obs, truncated) = format_tool_observation(
+                                                    &call.name,
+                                                    false,
+                                                    false,
+                                                    &format!(
+                                                        "Action denied by user: {msg}. Do NOT retry the exact same action without user instruction."
+                                                    ),
+                                                    obs_byte_cap,
+                                                );
+                                                push_observation(&mut messages, origin, &call, obs);
+                                                emit(
+                                                    &events,
+                                                    AgentEvent::ToolCallCompleted {
+                                                        iteration,
+                                                        tool_name: call.name.clone(),
+                                                        summary: msg.clone(),
+                                                        truncated,
+                                                        duration_ms: tool_started
+                                                            .elapsed()
+                                                            .as_millis()
+                                                            as u64,
+                                                        ok: false,
+                                                    },
+                                                );
+                                                tool_records.push(ToolCallRecord {
+                                                    iteration,
+                                                    tool_name: call.name,
+                                                    arguments: call.arguments,
+                                                    origin,
+                                                    ok: false,
+                                                    summary: msg,
+                                                    truncated,
+                                                    duration_ms: tool_started.elapsed().as_millis()
+                                                        as u64,
+                                                });
+                                                continue;
+                                            }
+                                            Err(err) => {
+                                                let msg = err.to_string();
+                                                let (obs, truncated) = format_tool_observation(
+                                                    &call.name,
+                                                    false,
+                                                    false,
+                                                    &msg,
+                                                    obs_byte_cap,
+                                                );
+                                                push_observation(&mut messages, origin, &call, obs);
+                                                tool_records.push(ToolCallRecord {
+                                                    iteration,
+                                                    tool_name: call.name,
+                                                    arguments: call.arguments,
+                                                    origin,
+                                                    ok: false,
+                                                    summary: msg,
+                                                    truncated,
+                                                    duration_ms: tool_started.elapsed().as_millis()
+                                                        as u64,
+                                                });
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let recovery_kind = match &err {
+                                    OrnessError::ToolNotFound { .. } => {
+                                        Some(RecoveryKind::UnknownTool)
+                                    }
+                                    OrnessError::ToolValidation { .. } => {
+                                        Some(RecoveryKind::InvalidArguments)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(kind) = recovery_kind {
+                                    emit(
+                                        &events,
+                                        AgentEvent::RecoveryTriggered {
+                                            iteration,
+                                            kind,
+                                            message: err.to_string(),
+                                        },
+                                    );
+                                }
+                                let err_summary = err.to_string();
+                                let err_body = format!(
+                                    "{err_summary}\nAvailable tools: [{}].",
+                                    tool_names.join(", ")
+                                );
+                                let (obs, truncated) = format_tool_observation(
+                                    &call.name,
+                                    false,
+                                    false,
+                                    &err_body,
+                                    obs_byte_cap,
+                                );
+                                push_observation(&mut messages, origin, &call, obs);
+                                emit(
+                                    &events,
+                                    AgentEvent::ToolCallCompleted {
+                                        iteration,
+                                        tool_name: call.name.clone(),
+                                        summary: err_summary.clone(),
+                                        truncated,
+                                        duration_ms: tool_started.elapsed().as_millis() as u64,
+                                        ok: false,
+                                    },
+                                );
+                                tool_records.push(ToolCallRecord {
+                                    iteration,
+                                    tool_name: call.name,
+                                    arguments: call.arguments,
+                                    origin,
+                                    ok: false,
+                                    summary: err_summary,
+                                    truncated,
+                                    duration_ms: tool_started.elapsed().as_millis() as u64,
+                                });
+                                continue;
+                            }
+                        };
+
+                        transition(
+                            &mut current_state,
+                            AgentState::ExecutingTool,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+
                         let exec_res = self
                             .tools
-                            .execute(
+                            .execute_authorized(
                                 &call.name,
                                 call.arguments.clone(),
                                 &bounded_ctx,
+                                grant.as_ref(),
                                 cancel.child_token(),
                             )
                             .await;
@@ -619,6 +969,62 @@ impl AgentEngine {
 
                         match exec_res {
                             Ok(output) => {
+                                if let Some(unified_diff) = output
+                                    .data
+                                    .get("unified_diff")
+                                    .and_then(serde_json::Value::as_str)
+                                    && let Some(path) =
+                                        output.data.get("path").and_then(serde_json::Value::as_str)
+                                {
+                                    emit(
+                                        &events,
+                                        AgentEvent::DiffPreview {
+                                            iteration,
+                                            tool_name: output.tool_name.clone(),
+                                            path: path.to_string(),
+                                            unified_diff: unified_diff.to_string(),
+                                            additions: output
+                                                .data
+                                                .get("additions")
+                                                .and_then(serde_json::Value::as_u64)
+                                                .unwrap_or(0)
+                                                as usize,
+                                            deletions: output
+                                                .data
+                                                .get("deletions")
+                                                .and_then(serde_json::Value::as_u64)
+                                                .unwrap_or(0)
+                                                as usize,
+                                        },
+                                    );
+                                }
+                                if output.tool_name == "run_command" {
+                                    emit(
+                                        &events,
+                                        AgentEvent::CommandExecuted {
+                                            iteration,
+                                            command: output
+                                                .data
+                                                .get("command")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or("")
+                                                .to_string(),
+                                            cwd: output
+                                                .data
+                                                .get("cwd")
+                                                .and_then(serde_json::Value::as_str)
+                                                .unwrap_or(".")
+                                                .to_string(),
+                                            exit_code: output
+                                                .data
+                                                .get("exit_code")
+                                                .and_then(serde_json::Value::as_i64)
+                                                .map(|c| c as i32),
+                                            duration_ms: output.duration_ms,
+                                            truncated: output.truncated,
+                                        },
+                                    );
+                                }
                                 let (obs, truncated) = format_tool_observation(
                                     &output.tool_name,
                                     true,
@@ -676,6 +1082,12 @@ impl AgentEngine {
                                     OrnessError::ToolValidation { .. } => {
                                         Some(RecoveryKind::InvalidArguments)
                                     }
+                                    OrnessError::PermissionDenied { .. } => {
+                                        Some(RecoveryKind::PermissionDenied)
+                                    }
+                                    OrnessError::ApprovalDenied { .. } => {
+                                        Some(RecoveryKind::ApprovalDenied)
+                                    }
                                     _ => None,
                                 };
                                 if let Some(kind) = recovery_kind {
@@ -690,7 +1102,7 @@ impl AgentEngine {
                                 }
                                 let err_summary = err.to_string();
                                 let err_body = format!(
-                                    "{err_summary}\nAvailable read-only tools: [{}].",
+                                    "{err_summary}\nAvailable tools: [{}].",
                                     tool_names.join(", ")
                                 );
                                 let (obs, truncated) = format_tool_observation(

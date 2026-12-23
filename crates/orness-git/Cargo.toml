@@ -1,0 +1,22 @@
+[package]
+name = "orness-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Safe Git inspection, controlled mutations, and rollback checkpoints for ORNESS"
+
+[lints]
+workspace = true
+
+[dependencies]
+orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

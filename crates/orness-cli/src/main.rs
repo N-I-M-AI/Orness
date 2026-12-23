@@ -1,4 +1,5 @@
 mod agent_runner;
+mod approval;
 mod cli;
 mod diagnostics_cmd;
 mod logging;
@@ -51,7 +52,9 @@ async fn run() -> Result<()> {
     if let Some(model) = &args.model {
         loaded.config.general.default_model = model.clone();
     }
-    if args.readonly {
+    if let Some(mode) = args.permission_mode {
+        loaded.config.general.permission_mode = mode;
+    } else if args.readonly {
         loaded.config.general.permission_mode = PermissionMode::ReadOnly;
     }
     if let Some(ctx) = args.context_window {
@@ -143,6 +146,7 @@ async fn run() -> Result<()> {
         context_budget: loaded.config.context,
         generation_overrides: loaded.config.generation,
         agent_config: loaded.config.agent,
+        terminal_config: loaded.config.terminal,
         agent_mode: args.agent,
         workspace_root,
         show_thinking: loaded.config.general.show_thinking,

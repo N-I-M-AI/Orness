@@ -2,6 +2,24 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 3: Editing and Execution (2026-12-23)
+
+### Added
+- `orness-core`: added `ToolAccess` (`read_only`, `write`, `execute`, `git_write`), `TerminalConfig` (`[terminal]` TOML layer + validation), Phase 3 `OrnessError` variants (`PermissionDenied`, `ApprovalDenied`, `CommandExecution`, `GitError`), and shared UTF-8-safe truncation helpers (`truncate_utf8_bytes`, `truncate_line_chars`).
+- `orness-security`: new crate providing single-source-of-truth `WorkspacePolicy` (with `resolve_writable_path`, `resolve_directory_path`, `resolve_git_pathspec`), application-layer `PermissionPolicy` (`read-only`, `review` default, `workspace-auto`), `PermissionGrant`, pluggable `ApprovalHandler` (`DenyAllApprovalHandler`, `AutoApproveHandler`, `ScriptedApprovalHandler`), and `SecretRedactor` (`regex 1.13.2`).
+- `orness-terminal`: new crate providing managed `TerminalRunner` (`run_command`) with workspace `cwd`, configurable timeouts, `CancellationToken` process termination, bounded concurrent stdout/stderr capture, secret redaction, UTF-8-safe truncation, and destructive command heuristics.
+- `orness-git`: new crate providing shell-free `GitClient` (`status`, `diff`, `log`, `branch`, `commit`, `create_checkpoint`, `rollback_checkpoint`, `reset_hard`, and destructive approval builders for force-push/hard-reset/force-delete).
+- `orness-tools`: added unified diff previews (`similar 3.3.0`), atomic writes (same-dir temp file + flush + fsync + permission preservation + rename), bounded in-session `UndoHistory`, and 10 Phase 3 tools (`edit_file`, `write_file`, `delete_file`, `run_command`, `git_status`, `git_diff`, `git_log`, `git_branch`, `git_commit`, `git_checkpoint`) alongside the 4 Phase 2 read-only tools (14 total, all fitting in 512 tokens via compact prompt rendering).
+- `orness-agent`: added `AgentState::AwaitingApproval`, `RecoveryKind::{PermissionDenied, ApprovalDenied}`, `AgentEvent::{ApprovalRequested, ApprovalDecided, DiffPreview, CommandExecuted}`, mode-aware compact system prompts, and secret redaction inside `<tool_result>` observations.
+- `orness-cli`: added `--permission-mode <read-only|review|workspace-auto>` (preserving `--readonly`), interactive `TerminalApprovalHandler` (stdin for single-shot, shared channel for REPL), `/permissions`, `/diff`, `/undo`, `/tools` with access classes and mode status, and `doctor` checks for `agent`, `security`, `terminal`, and `git`.
+- Expanded deterministic `MockProvider` / `wiremock` / `tempfile` test suite from 36 to 55 passing tests across 8 crates.
+
+### Changed
+- Added `tokio` `"process"` feature, `regex = "1.13.2"` (MSRV 1.65), and `similar = "3.3.0"` (MSRV 1.85) in root `Cargo.toml`.
+- Re-exported `WorkspacePolicy` in `orness-tools::policy` from `orness-security` and truncation helpers in `orness-tools::limits` from `orness-core` (single source of truth).
+- Updated `MockProvider` health version to `"mock-phase3"` and fallback copy for Phase 3.
+- Updated `orness.example.toml` with the `[terminal]` configuration section.
+
 ## [0.1.0] — Phase 2: Agent Engine (2026-12-23)
 
 ### Added

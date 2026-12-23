@@ -1,4 +1,4 @@
-# ORNESS — Example Configuration (Phase 2)
+# ORNESS — Example Configuration (Phase 3)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -41,6 +41,13 @@ max_malformed_retries = 2
 max_repeated_actions = 2
 max_tool_output_bytes = 6144
 max_total_tokens = 24576
+
+[terminal]
+default_timeout_secs = 30
+max_timeout_secs = 120
+max_output_bytes = 4096
+# Optional shell override (defaults to `sh` on Unix, `cmd` on Windows)
+# shell = "/bin/sh"
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off

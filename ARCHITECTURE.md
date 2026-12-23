@@ -2,52 +2,58 @@
 
 ## Design Principles
 
-1. **Small-model first:** Default 4,096-token budget split across system prompt, user query, repository context, tool schemas, tool output, history, and generation reserve. All limits are configurable.
+1. **Small-model first:** Default 4,096-token budget split across system prompt, user query, repository context, tool schemas, tool output, history, and generation reserve. All 14 Phase 3 compact tool signatures fit within the default 512-token `tool_definitions_tokens` budget.
 2. **Provider independence:** `orness-core::InferenceProvider` decouples agent, CLI, and evaluation logic from Ollama or future inference servers.
-3. **Zero fake capabilities & zero placeholders:** Workspace crates are added when their real implementation lands; 5 active crates ship in Phase 2.
+3. **Zero fake capabilities & zero placeholders:** Workspace crates are added when their real implementation lands; 8 active crates ship in Phase 3.
 4. **Safety by construction:** `#![forbid(unsafe_code)]`, `missing_debug_implementations = "warn"`, and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
+5. **Honest boundaries:** Workspace checks, permissions, destructive heuristics, and secret redaction are **application-layer** controls — ORNESS does not claim OS-level sandboxing.
 
 ## Workspace Layout (Target 12-Crate Architecture)
 
 | Crate | Phase | Responsibility |
 | --- | --- | --- |
-| `orness-core` | **1–2 (Implemented)** | Error types, chat/stream/tool types, `ContextBudget`, `AgentConfig`, `ModelProfileRegistry`, `InferenceProvider` trait, layered TOML config, host diagnostics |
-| `orness-providers` | **1 (Implemented)** | `OllamaProvider` (HTTP/NDJSON streaming, retry, `<think>` splitter), `MockProvider`, provider registry |
-| `orness-cli` | **1–2 (Implemented)** | Clap CLI, tracing setup, `doctor`/`models`/`profiles`/`config`, streaming REPL, `--agent`/`/agent`/`/tools`, observable stderr telemetry |
-| `orness-tools` | **2 (Read-Only Implemented)** | Typed `ToolRegistry`, JSON Schema validation, `WorkspacePolicy` (canonicalization, traversal/symlink/sensitive exclusions), UTF-8 output caps, `read_file`, `list_directory`, `find_files`, `search_code` |
-| `orness-agent` | **2 (Implemented)** | Bounded state machine, `TextStructured` & `NativeWithTextFallback` parsers, malformed-call recovery, untrusted `<tool_result>` envelope, `LoopGuard`, token/iteration/timeout/cancel controls, `AgentEvent` stream |
-| `orness-security` | 3 | Permission enforcement (`read-only`, `review`, `workspace-auto`), secret redaction |
-| `orness-terminal` | 3 | Managed command execution with timeouts and process cancellation |
-| `orness-git` | 3 | Git status/diff/log/branch/commit and rollback checkpoints |
+| `orness-core` | **1–3 (Implemented)** | Error types, chat/stream/tool types, `ToolAccess`, `PermissionMode`, UTF-8-safe truncation helpers, `ContextBudget`, `AgentConfig`, `TerminalConfig`, `ModelProfileRegistry`, `InferenceProvider` trait, layered TOML config, host diagnostics |
+| `orness-providers` | **1–3 (Implemented)** | `OllamaProvider` (HTTP/NDJSON streaming, retry, `<think>` splitter), `MockProvider` (`mock-phase3`), provider registry |
+| `orness-security` | **3 (Implemented)** | Single-source-of-truth `WorkspacePolicy` (existing/writable/directory/git-pathspec checks), `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant`, pluggable `ApprovalHandler`, and `SecretRedactor` |
+| `orness-terminal` | **3 (Implemented)** | Managed `TerminalRunner` (`run_command`) with workspace `cwd`, timeouts, `CancellationToken` process termination, bounded UTF-8-safe stdout/stderr capture, secret redaction, and destructive-command heuristics |
+| `orness-git` | **3 (Implemented)** | Shell-free `GitClient`: read-only `status`/`diff`/`log`/`list_branches`, gated `branch`/`commit`, rollback checkpoints (`RestoreFiles` & destructive `HardReset`), and explicit destructive-operation approval builders |
+| `orness-tools` | **2–3 (Implemented)** | Typed `ToolRegistry` (14 tools), JSON Schema validation, unified diff previews (`similar 3.3.0`), atomic writes, bounded `UndoHistory`, Phase 2 read-only tools + Phase 3 editing, terminal, and Git wrappers |
+| `orness-agent` | **2–3 (Implemented)** | Bounded state machine (including `AwaitingApproval`), `TextStructured` & `NativeWithTextFallback` parsers, malformed-call recovery, redacted untrusted `<tool_result>` envelope, `LoopGuard`, token/iteration/timeout/cancel controls, `AgentEvent` stream |
+| `orness-cli` | **1–3 (Implemented)** | Clap CLI, tracing setup, `doctor`/`models`/`profiles`/`config`, streaming REPL, `--permission-mode`, `--readonly`, `--agent`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools` |
 | `orness-context` | 4 | Repository indexing, Tree-sitter symbol extraction, relevance scoring, compression |
 | `orness-memory` | 4 | SQLite local persistence, `ORNESS.md` instructions, session resumption |
 | `orness-tui` | 5 | Full Ratatui/Crossterm interface with diff previews, approval dialogs, and telemetry |
 | `orness-eval` | 7 | Reproducible isolated multi-language benchmark harness |
 
-## Phase 2 Agent Engine & Tool Architecture
+## Phase 3 Security, Editing & Execution Architecture
 
-### Explicit State Machine (`orness-agent`)
+### Single Source of Truth (`orness-security`)
 
-`AgentEngine` executes a bounded, observable state machine emitting `AgentEvent` updates:
+- `WorkspacePolicy` (re-exported by `orness-tools::policy`) canonicalizes the root once and exposes `resolve_existing_path`, `resolve_directory_path`, `resolve_writable_path` (supporting non-existent nested parent directories while rejecting traversal, ancestor symlink escapes, broken/dangling symlinks, directories, root itself, and sensitive paths), `resolve_git_pathspec` (additionally blocking leading `-` flag injection), `is_sensitive`, and `is_safe_walk_entry`.
+- `PermissionPolicy` enforces `PermissionMode`:
+  - `read-only`: allows `ToolAccess::ReadOnly` only; denies all mutating/executing/git-write calls.
+  - `review` (default): allows `ReadOnly`; prompts `ApprovalHandler` with unified diff or command preview for mutations; caches `AllowSession` only for non-destructive scopes.
+  - `workspace-auto`: permits non-destructive `Write`, `Execute`, and `GitWrite` without prompting; **still requires explicit approval for destructive actions** (`rm -rf`, `git push --force`, `git reset --hard`, `git branch -D`, etc.) and never caches destructive approvals.
+- `PermissionGrant` has private fields constructible solely by `PermissionPolicy`, ensuring mutating executors verify authorization before side effects.
+- `SecretRedactor` scrubs PEM private keys, AWS access/secret keys, GitHub tokens (`gh*`, `github_pat_*`), OpenAI/Anthropic/HF/Slack/Google keys, JWTs, `Authorization` / `Bearer` tokens, URL-embedded credentials, and generic secret assignments idempotently across tool outputs, diffs, terminal stdout/stderr, Git output, and CLI event rendering.
 
-`Understanding -> Planning -> SelectingTool -> ValidatingArguments -> ExecutingTool -> ObservingResult -> (Planning | Recovering | Finalizing -> Completed)` (with `Failed` / `Cancelled` terminal states).
+### Atomic Writes, Diff Previews & Undo (`orness-tools`)
 
-### Tool-Calling Protocols
+- `generate_unified_diff` uses `similar::TextDiff` (`3.3.0`, MSRV `1.85`) with 3-line context, redacts secrets, and truncates safely on UTF-8 char boundaries.
+- `atomic_write_string` writes to a same-directory `NamedTempFile`, calls `flush()` and `sync_all()`, preserves existing Unix permissions when overwriting, and atomically persists via rename.
+- `UndoHistory` retains up to 64 mutation records (`Edit`, `Create`, `Overwrite`, `Delete`) with previous/new snapshots and unified diffs; `/undo` re-validates paths through `WorkspacePolicy` before restoring or removing newly created files.
 
-- **`ToolCallProtocol::TextStructured` (`nim-2-coder` default):** Native `tools` array stays empty. The compact system prompt instructs `<tool_call>{"name":"...","arguments":{...}}</tool_call>`. Responses are parsed strictly (also supporting standalone ```` ```tool_call ```` fences while ignoring ordinary prose JSON). Tool results are returned as `Role::User` messages inside `<tool_result>` envelopes.
-- **`ToolCallProtocol::NativeWithTextFallback` (`nim-3-coder` default):** Native `ToolDefinition` schemas are passed to the backend. Native `message.tool_calls` are preferred (observations returned as `Role::Tool` with `tool_call_id`); if absent, `<tool_call>` text blocks are parsed as fallback.
-- **Malformed-call recovery:** Unclosed tags, stray closing tags, empty responses, invalid JSON, or invalid argument objects trigger a compact repair prompt up to `agent.max_malformed_retries`.
+### Managed Command Execution (`orness-terminal`) & Git (`orness-git`)
 
-### Untrusted Data & Small-Model Budget Discipline
+- `TerminalRunner` spawns commands in the validated workspace `cwd` with `stdin(null)`, `kill_on_drop(true)`, bounded concurrent stdout/stderr reader tasks (avoiding pipe deadlocks and OOM), explicit timeout/cancellation kill + short pipe-drain grace timeouts, secret redaction, and UTF-8-safe truncation.
+- `GitClient` invokes `git` directly (zero shell interpolation) with `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. `git_commit` checks every pathspec and every staged file against `WorkspacePolicy::is_sensitive`. Checkpoints capture `HEAD`, non-destructive `git stash create` state, and bounded non-sensitive untracked snapshots. `RollbackMode::RestoreFiles` restores files without rewriting history; `RollbackMode::HardReset` is always marked destructive.
 
-- Every tool output is sanitized to neutralize embedded `</tool_result>` tags (case-insensitive), truncated safely on UTF-8 char boundaries to `agent.max_tool_output_bytes`, and wrapped inside `<tool_result tool="..." status="..." truncated="...">\n[untrusted workspace data]\n...\n</tool_result>`.
-- Before each inference step, `trim_messages_to_budget` preserves the system prompt and initial goal message while trimming older intermediate messages to stay within `budget.input_budget()` (3,200 tokens at the default 4,096 window) and avoiding orphaned `Role::Tool` messages.
-- `LoopGuard` canonicalizes tool arguments recursively by sorted keys to catch exact repeats (`WarnAndRecover` once, then `AgentLoopDetected`) as well as `A -> B -> A -> B` ping-pong cycles.
+### Agent State Machine & Interactive CLI Approvals
 
-### Workspace Policy & Read-Only Tools (`orness-tools`)
+`AgentEngine` transitions through:
+`Understanding -> Planning -> SelectingTool -> ValidatingArguments -> [AwaitingApproval] -> ExecutingTool -> ObservingResult -> (Planning | Recovering | Finalizing -> Completed)` (with `Failed` / `Cancelled` terminal states).
 
-- `WorkspacePolicy` canonicalizes the workspace root once at startup, rejects NUL bytes, rejects lexical `../` and out-of-root absolute paths before checking existence, walks existing ancestors to reject symlinked-directory escapes, verifies canonical targets stay inside the root, and blocks sensitive paths (`.git/`, `.ssh/`, `.aws/`, `.env` and `.env.*` except `.env.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.kdbx`, `*.keystore`, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, `secrets.{toml,yaml,yml,json}`).
-- Read-only tools (`read_file`, `list_directory`, `find_files`, `search_code`) use `ignore` (with deterministic `.gitignore` handling and `follow_links(false)`), `globset`, `grep-regex`, and `grep-searcher` with binary detection and bounded line/entry/result/match caps.
+`orness-cli` provides `TerminalApprovalHandler` reading from stdin for single-shot runs and from the REPL's shared `Arc<Mutex<mpsc::UnboundedReceiver<_>>>` channel for interactive sessions so there is zero stdin race.
 
 ## Verified Target Model Profiles
 
@@ -66,7 +72,3 @@ Profile defaults remain grounded directly in the published `N-I-M-AI/*` GitHub R
   - Tool calling: `ToolCallProtocol::NativeWithTextFallback`, `supports_thinking = true`.
   - Hardware note: `Q4_K_M` (~18.6 GB) exceeds 16 GB unified memory / 8 GB VRAM; `orness doctor` surfaces a clear memory advisory.
 - **`generic-local`**: Conservative fallback for arbitrary local models.
-
-## Streaming & UTF-8 Safety
-
-`OllamaProvider` frames `/api/chat` NDJSON streams using a raw `Vec<u8>` buffer split on `b'\n'` before decoding UTF-8, preventing corruption when multi-byte characters split across TCP chunks. Inline `<think>...</think>` tags are separated by `ThinkingStreamSplitter`, which buffers partial tag prefixes across arbitrary chunk boundaries, while native `message.thinking` deltas are forwarded directly.

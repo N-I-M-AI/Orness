@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Typed tool registry, workspace boundary policy, and read-only filesystem/search tools for ORNESS"
+description = "Typed tool registry, unified diffs, atomic writes, undo snapshots, and Phase 3 editing/terminal/git tools for ORNESS"
 
 [lints]
 workspace = true
@@ -17,11 +17,13 @@ grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
 orness-core = { path = "../orness-core" }
+orness-git = { path = "../orness-git" }
+orness-security = { path = "../orness-security" }
+orness-terminal = { path = "../orness-terminal" }
 serde.workspace = true
 serde_json.workspace = true
+similar.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

@@ -1155,6 +1155,7 @@ dependencies = [
  "futures",
  "orness-core",
  "orness-providers",
+ "orness-security",
  "orness-tools",
  "serde",
  "serde_json",
@@ -1169,12 +1170,15 @@ dependencies = [
 name = "orness-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "crossterm",
  "futures",
  "orness-agent",
  "orness-core",
+ "orness-git",
  "orness-providers",
+ "orness-security",
  "orness-tools",
  "serde",
  "serde_json",
@@ -1204,6 +1208,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orness-git"
+version = "0.1.0"
+dependencies = [
+ "orness-core",
+ "orness-security",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "orness-providers"
 version = "0.1.0"
 dependencies = [
@@ -1222,6 +1239,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "orness-security"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "orness-core",
+ "regex",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "orness-terminal"
+version = "0.1.0"
+dependencies = [
+ "orness-core",
+ "orness-security",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "orness-tools"
 version = "0.1.0"
 dependencies = [
@@ -1231,8 +1274,12 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "orness-core",
+ "orness-git",
+ "orness-security",
+ "orness-terminal",
  "serde",
  "serde_json",
+ "similar",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -1769,6 +1816,15 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "slab"

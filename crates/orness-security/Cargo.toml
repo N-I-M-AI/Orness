@@ -1,0 +1,22 @@
+[package]
+name = "orness-security"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Application-layer permission policy, approval workflows, secret redaction, and workspace boundary checks for ORNESS"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+orness-core = { path = "../orness-core" }
+regex.workspace = true
+serde.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

@@ -41,6 +41,34 @@ impl FromStr for PermissionMode {
     }
 }
 
+/// Access class of a tool or operation enforced by permission policies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAccess {
+    ReadOnly,
+    Write,
+    Execute,
+    GitWrite,
+}
+
+impl ToolAccess {
+    /// Returns `true` when this access class can mutate workspace files, run commands, or alter Git state.
+    pub fn is_mutating(&self) -> bool {
+        !matches!(self, Self::ReadOnly)
+    }
+}
+
+impl fmt::Display for ToolAccess {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadOnly => f.write_str("read_only"),
+            Self::Write => f.write_str("write"),
+            Self::Execute => f.write_str("execute"),
+            Self::GitWrite => f.write_str("git_write"),
+        }
+    }
+}
+
 /// Conversation message role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -518,4 +546,45 @@ pub fn estimate_tokens(text: &str) -> u32 {
     }
     let chars = text.chars().count();
     ((chars / 4).saturating_add(1)) as u32
+}
+
+/// Truncates `text` safely at a UTF-8 character boundary so the returned string fits within
+/// `max_bytes` (including a compact truncation notice when truncated).
+///
+/// Uses an explicit `is_char_boundary` loop for Rust 1.85 compatibility.
+pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+
+    let notice = "\n... [output truncated]";
+    let content_budget = max_bytes.saturating_sub(notice.len());
+    let mut end = content_budget.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    let mut out = String::with_capacity(end.saturating_add(notice.len()));
+    out.push_str(&text[..end]);
+    if out.len().saturating_add(notice.len()) <= max_bytes {
+        out.push_str(notice);
+    } else if out.is_empty() && max_bytes > 0 {
+        let mut fallback = max_bytes.min(text.len());
+        while fallback > 0 && !text.is_char_boundary(fallback) {
+            fallback -= 1;
+        }
+        out.push_str(&text[..fallback]);
+    }
+    (out, true)
+}
+
+/// Truncates a single line to at most `max_chars` Unicode scalar values, appending `"..."` if cut.
+pub fn truncate_line_chars(line: &str, max_chars: usize) -> String {
+    let mut chars = line.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
 }

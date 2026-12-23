@@ -11,8 +11,8 @@ pub use guards::{
 };
 pub use parser::{ParsedToolCall, ParsedTurn, parse_model_response};
 pub use prompt::{
-    build_agent_system_prompt, format_tool_observation, malformed_call_repair_prompt,
-    repeated_action_repair_prompt, sanitize_untrusted_tool_content,
+    build_agent_system_prompt, build_agent_system_prompt_for_mode, format_tool_observation,
+    malformed_call_repair_prompt, repeated_action_repair_prompt, sanitize_untrusted_tool_content,
 };
 pub use state::{
     AgentEvent, AgentResult, AgentRunSummary, AgentState, AgentStopReason, RecoveryKind,

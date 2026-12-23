@@ -7,7 +7,7 @@ pub mod types;
 
 pub use config::{
     AgentConfig, ConfigLoadOptions, GeneralConfig, LoadedConfig, LoggingConfig, OrnessConfig,
-    ProviderConfig,
+    ProviderConfig, TerminalConfig,
 };
 pub use diagnostics::{
     DiagnosticCheck, DiagnosticReport, DiagnosticStatus, ModelReadiness, SystemInfo,
@@ -21,5 +21,6 @@ pub use provider::{InferenceProvider, StreamEventStream, collect_stream};
 pub use types::{
     ChatMessage, ChatRequest, ChatResponse, CompletionMeta, ContextBudget, FinishReason,
     GenerationParams, InferenceTiming, ModelInfo, OutputFormat, PermissionMode, ProviderHealth,
-    Role, RunningModelInfo, StreamEvent, TokenUsage, ToolCall, ToolDefinition, estimate_tokens,
+    Role, RunningModelInfo, StreamEvent, TokenUsage, ToolAccess, ToolCall, ToolDefinition,
+    estimate_tokens, truncate_line_chars, truncate_utf8_bytes,
 };

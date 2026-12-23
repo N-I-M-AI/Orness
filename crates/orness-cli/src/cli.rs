@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use orness_core::PermissionMode;
 
 /// ORNESS — Local-first AI coding agent harness optimized for NIM AI language models.
 #[derive(Debug, Clone, Parser)]
@@ -22,11 +23,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
-    /// Run in read-only mode (enforced for Phase 2 read-only tools; no file writes).
+    /// Permission mode controlling autonomous actions (read-only, review, workspace-auto).
+    #[arg(long, global = true, conflicts_with = "readonly")]
+    pub permission_mode: Option<PermissionMode>,
+
+    /// Shorthand for `--permission-mode read-only` (no writes, commands, or git mutations).
     #[arg(long, global = true)]
     pub readonly: bool,
 
-    /// Enable Phase 2 bounded read-only agent loop with workspace inspection tools.
+    /// Enable bounded agent loop with workspace inspection, editing, terminal, and Git tools.
     #[arg(long, global = true)]
     pub agent: bool,
 
@@ -188,6 +193,12 @@ mod tests {
         assert_eq!(ag.total_timeout, Some(180));
         assert_eq!(ag.workspace, Some(PathBuf::from("/tmp/demo")));
         assert_eq!(ag.prompt.as_deref(), Some("Inspect Cargo.toml"));
+
+        let pm = Cli::try_parse_from(["orness", "--permission-mode", "workspace-auto", "--agent"])?;
+        assert_eq!(pm.permission_mode, Some(PermissionMode::WorkspaceAuto));
+        assert!(
+            Cli::try_parse_from(["orness", "--readonly", "--permission-mode", "review"]).is_err()
+        );
         Ok(())
     }
 }

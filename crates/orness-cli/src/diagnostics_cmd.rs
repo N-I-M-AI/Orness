@@ -88,20 +88,68 @@ pub async fn run_doctor(
         hint: None,
     });
 
-    let ro_tools = orness_tools::ToolRegistry::with_readonly_defaults()
-        .list()
-        .len();
+    let all_tools = orness_tools::ToolRegistry::with_phase3_defaults().list();
+    let mut ro_count = 0_usize;
+    let mut write_count = 0_usize;
+    let mut exec_count = 0_usize;
+    let mut git_write_count = 0_usize;
+    for t in &all_tools {
+        match t.access() {
+            orness_core::ToolAccess::ReadOnly => ro_count += 1,
+            orness_core::ToolAccess::Write => write_count += 1,
+            orness_core::ToolAccess::Execute => exec_count += 1,
+            orness_core::ToolAccess::GitWrite => git_write_count += 1,
+        }
+    }
     checks.push(DiagnosticCheck {
         name: "agent".to_string(),
         status: DiagnosticStatus::Ok,
         summary: format!(
-            "{ro_tools} read-only tools registered · max_iterations={} · step_timeout={}s · total_timeout={}s",
+            "{} tools registered (read_only={ro_count}, write={write_count}, execute={exec_count}, git_write={git_write_count}) · max_iterations={} · step_timeout={}s · total_timeout={}s",
+            all_tools.len(),
             loaded.config.agent.max_iterations,
             loaded.config.agent.step_timeout_secs,
             loaded.config.agent.total_timeout_secs,
         ),
-        hint: Some("Use `--agent` or `/agent` to run bounded read-only workspace inspection.".to_string()),
+        hint: Some("Use `--agent` or `/agent` with `--permission-mode <read-only|review|workspace-auto>`.".to_string()),
     });
+
+    checks.push(DiagnosticCheck {
+        name: "security".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "permission_mode={} · secret redaction active · workspace boundary checks active (application-layer only; no OS-level sandboxing)",
+            loaded.config.general.permission_mode
+        ),
+        hint: Some("Use `/permissions` or `--readonly` to tighten autonomous tool access.".to_string()),
+    });
+
+    checks.push(DiagnosticCheck {
+        name: "terminal".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "default_timeout={}s · max_timeout={}s · max_output={} bytes",
+            loaded.config.terminal.default_timeout_secs,
+            loaded.config.terminal.max_timeout_secs,
+            loaded.config.terminal.max_output_bytes,
+        ),
+        hint: None,
+    });
+
+    match orness_git::git_version().await {
+        Ok(ver) => checks.push(DiagnosticCheck {
+            name: "git".to_string(),
+            status: DiagnosticStatus::Ok,
+            summary: format!("{ver} available"),
+            hint: None,
+        }),
+        Err(err) => checks.push(DiagnosticCheck {
+            name: "git".to_string(),
+            status: DiagnosticStatus::Warn,
+            summary: format!("git unavailable: {err}"),
+            hint: Some("Install git to enable git_status, git_diff, git_log, git_branch, git_commit, and checkpoints.".to_string()),
+        }),
+    }
 
     if health.reachable {
         let ver = health.version.as_deref().unwrap_or("unknown");
