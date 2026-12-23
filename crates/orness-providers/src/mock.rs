@@ -149,8 +149,10 @@ impl MockProvider {
             .map(|m| m.estimated_tokens())
             .fold(0_u32, u32::saturating_add);
         let reply = format!(
-            "[MOCK] Deterministic Phase 6 response for model '{}'. Received: \"{}\". \
-             Phase 6 supports streaming inference across Ollama and OpenAI-compatible/llama.cpp/LM Studio/vLLM providers, \
+            "[MOCK] Deterministic Phase 7 response for model '{}'. Received: \"{}\". \
+             Phase 7 adds the reproducible isolated multi-language evaluation harness (orness-eval & `orness eval`), \
+             small-model tool-calling & context optimizations validated on live local NIM-2 Coder 7B, \
+             streaming inference across Ollama and OpenAI-compatible/llama.cpp/LM Studio/vLLM providers, \
              model profiles & deterministic task-based routing, planning & review modes, bounded test-driven repair, \
              MCP JSON-RPC stdio client with strict approval gating, targeted file editing with diffs/undo, \
              permission modes, secret redaction, managed command execution, Git operations, Tree-sitter indexing, \
@@ -195,7 +197,7 @@ impl InferenceProvider for MockProvider {
             provider_name: self.display_name().to_string(),
             endpoint: self.endpoint().to_string(),
             reachable: true,
-            version: Some("mock-phase6".to_string()),
+            version: Some("mock-phase7".to_string()),
             latency_ms: Some(0),
             model_count: Some(self.models.len()),
             error: None,
