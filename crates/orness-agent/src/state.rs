@@ -1,6 +1,7 @@
 use std::fmt;
 
 use orness_core::{TokenUsage, ToolCall};
+use orness_security::{ApprovalDecision, ApprovalRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ pub enum AgentState {
     Planning,
     SelectingTool,
     ValidatingArguments,
+    AwaitingApproval,
     ExecutingTool,
     ObservingResult,
     Recovering,
@@ -28,6 +30,7 @@ impl fmt::Display for AgentState {
             Self::Planning => f.write_str("planning"),
             Self::SelectingTool => f.write_str("selecting_tool"),
             Self::ValidatingArguments => f.write_str("validating_arguments"),
+            Self::AwaitingApproval => f.write_str("awaiting_approval"),
             Self::ExecutingTool => f.write_str("executing_tool"),
             Self::ObservingResult => f.write_str("observing_result"),
             Self::Recovering => f.write_str("recovering"),
@@ -82,6 +85,8 @@ pub enum RecoveryKind {
     UnknownTool,
     InvalidArguments,
     RepeatedAction,
+    PermissionDenied,
+    ApprovalDenied,
     TransientProviderError,
 }
 
@@ -92,6 +97,8 @@ impl fmt::Display for RecoveryKind {
             Self::UnknownTool => f.write_str("unknown_tool"),
             Self::InvalidArguments => f.write_str("invalid_arguments"),
             Self::RepeatedAction => f.write_str("repeated_action"),
+            Self::PermissionDenied => f.write_str("permission_denied"),
+            Self::ApprovalDenied => f.write_str("approval_denied"),
             Self::TransientProviderError => f.write_str("transient_provider_error"),
         }
     }
@@ -147,6 +154,32 @@ pub enum AgentEvent {
         iteration: u32,
         call: ToolCall,
         origin: ToolCallOrigin,
+    },
+    ApprovalRequested {
+        iteration: u32,
+        request: ApprovalRequest,
+    },
+    ApprovalDecided {
+        iteration: u32,
+        request_id: String,
+        tool_name: String,
+        decision: ApprovalDecision,
+    },
+    DiffPreview {
+        iteration: u32,
+        tool_name: String,
+        path: String,
+        unified_diff: String,
+        additions: usize,
+        deletions: usize,
+    },
+    CommandExecuted {
+        iteration: u32,
+        command: String,
+        cwd: String,
+        exit_code: Option<i32>,
+        duration_ms: u64,
+        truncated: bool,
     },
     ToolCallCompleted {
         iteration: u32,

@@ -40,11 +40,7 @@ fn make_engine(
     agent_cfg: &AgentConfig,
 ) -> std::result::Result<AgentEngine, Box<dyn std::error::Error>> {
     let policy = Arc::new(WorkspacePolicy::new(root)?);
-    let tool_ctx = ToolContext {
-        policy,
-        limits: ToolLimits::from_agent_config(agent_cfg),
-        permission_mode: PermissionMode::ReadOnly,
-    };
+    let tool_ctx = ToolContext::readonly(policy, ToolLimits::from_agent_config(agent_cfg));
     let registry = Arc::new(ToolRegistry::with_readonly_defaults());
     Ok(AgentEngine::new(provider, registry, tool_ctx))
 }
@@ -634,5 +630,207 @@ fn trim_messages_with_goal_preserves_active_goal_over_prior_history()
         .map(|m| m.estimated_tokens())
         .fold(0, u32::saturating_add);
     assert!(used <= budget.input_budget());
+    Ok(())
+}
+
+#[tokio::test]
+async fn phase3_readonly_denies_mutations_and_recovers_gracefully()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let ws = setup_workspace()?;
+    let mock = Arc::new(MockProvider::new());
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"42\",\"new_text\":\"99\"}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"run_command\",\"arguments\":{\"command\":\"echo hi\"}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content([
+        "Read-only mode blocked edit_file and run_command; no changes made.",
+    ]));
+
+    let agent_cfg = AgentConfig::default();
+    let policy = Arc::new(WorkspacePolicy::new(ws.path())?);
+    let ctx = ToolContext::readonly(policy, ToolLimits::from_agent_config(&agent_cfg));
+    let engine = AgentEngine::new(mock, Arc::new(ToolRegistry::with_phase3_defaults()), ctx);
+    let run_cfg = make_run_cfg("nim-2-coder", agent_cfg);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let res = engine
+        .run(
+            "Try modifying files",
+            &run_cfg,
+            CancellationToken::new(),
+            Some(tx),
+        )
+        .await?;
+    assert_eq!(res.stop_reason, AgentStopReason::Completed);
+    assert_eq!(res.tool_calls.len(), 2);
+    assert!(!res.tool_calls[0].ok);
+    assert!(!res.tool_calls[1].ok);
+    assert!(std::fs::read_to_string(ws.path().join("src/lib.rs"))?.contains("42"));
+
+    let mut denied_events = 0_usize;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(
+            ev,
+            AgentEvent::RecoveryTriggered {
+                kind: RecoveryKind::PermissionDenied,
+                ..
+            }
+        ) {
+            denied_events += 1;
+        }
+    }
+    assert_eq!(denied_events, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn phase3_review_mode_approval_deny_allow_once_and_allow_session()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use orness_security::{ApprovalDecision, ScriptedApprovalHandler};
+
+    let ws = setup_workspace()?;
+    let mock = Arc::new(MockProvider::new());
+    // 1. Denied edit -> file remains 42.
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"42\",\"new_text\":\"99\"}}</tool_call>",
+    ]));
+    // 2. AllowOnce edit (different target value so LoopGuard does not block) -> file becomes 100.
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"42\",\"new_text\":\"100\"}}</tool_call>",
+    ]));
+    // 3. AllowSession edit -> file becomes 200 and caches write:workspace.
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"100\",\"new_text\":\"200\"}}</tool_call>",
+    ]));
+    // 4. Subsequent edit uses cached session grant (no prompt!).
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"200\",\"new_text\":\"300\"}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content(["Updated answer() to 300."]));
+
+    let handler = Arc::new(ScriptedApprovalHandler::new([
+        ApprovalDecision::Deny,
+        ApprovalDecision::AllowOnce,
+        ApprovalDecision::AllowSession,
+    ]));
+    let agent_cfg = AgentConfig {
+        max_iterations: 8,
+        ..Default::default()
+    };
+    let policy = Arc::new(WorkspacePolicy::new(ws.path())?);
+    let ctx = ToolContext::with_mode(
+        policy,
+        ToolLimits::from_agent_config(&agent_cfg),
+        PermissionMode::Review,
+        handler.clone(),
+    );
+    let engine = AgentEngine::new(mock, Arc::new(ToolRegistry::with_phase3_defaults()), ctx);
+    let mut run_cfg = make_run_cfg("nim-2-coder", agent_cfg);
+    run_cfg.permission_mode = PermissionMode::Review;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let res = engine
+        .run(
+            "Update answer()",
+            &run_cfg,
+            CancellationToken::new(),
+            Some(tx),
+        )
+        .await?;
+    assert_eq!(res.stop_reason, AgentStopReason::Completed);
+    assert_eq!(handler.recorded_requests().len(), 3);
+    assert!(
+        handler.recorded_requests()[0]
+            .diff_preview
+            .as_deref()
+            .is_some_and(|d| d.contains("-    42") && d.contains("+    99"))
+    );
+    assert!(std::fs::read_to_string(ws.path().join("src/lib.rs"))?.contains("300"));
+    assert!(res.state_history.contains(&AgentState::AwaitingApproval));
+
+    let mut approval_requested = 0_usize;
+    let mut diff_previews = 0_usize;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            AgentEvent::ApprovalRequested { .. } => approval_requested += 1,
+            AgentEvent::DiffPreview { .. } => diff_previews += 1,
+            _ => {}
+        }
+    }
+    assert_eq!(approval_requested, 3);
+    assert_eq!(diff_previews, 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn phase3_workspace_auto_emits_events_redacts_secrets_and_gates_destructive()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use orness_security::{ApprovalDecision, ScriptedApprovalHandler};
+
+    let ws = setup_workspace()?;
+    let gh = ["ghp_", "1234567890abcdefghijklmnop"].concat();
+    let mock = Arc::new(MockProvider::new());
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"42\",\"new_text\":\"7\"}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content([format!(
+        "<tool_call>{{\"name\":\"run_command\",\"arguments\":{{\"command\":\"printf 'tok={gh}'\"}}}}</tool_call>"
+    )]));
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"run_command\",\"arguments\":{\"command\":\"rm -rf ./temp\"}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content([
+        "Edited file and ran safe command; destructive rm -rf was denied.",
+    ]));
+
+    let handler = Arc::new(ScriptedApprovalHandler::new([ApprovalDecision::Deny]));
+    let agent_cfg = AgentConfig::default();
+    let policy = Arc::new(WorkspacePolicy::new(ws.path())?);
+    let ctx = ToolContext::with_mode(
+        policy,
+        ToolLimits::from_agent_config(&agent_cfg),
+        PermissionMode::WorkspaceAuto,
+        handler.clone(),
+    );
+    let engine = AgentEngine::new(
+        mock.clone(),
+        Arc::new(ToolRegistry::with_phase3_defaults()),
+        ctx,
+    );
+    let mut run_cfg = make_run_cfg("nim-2-coder", agent_cfg);
+    run_cfg.permission_mode = PermissionMode::WorkspaceAuto;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let res = engine
+        .run("Edit and run", &run_cfg, CancellationToken::new(), Some(tx))
+        .await?;
+    assert_eq!(res.stop_reason, AgentStopReason::Completed);
+    assert_eq!(handler.recorded_requests().len(), 1);
+    assert!(handler.recorded_requests()[0].destructive);
+
+    // Ensure secret was scrubbed before reaching model observation history.
+    let reqs = mock.recorded_requests();
+    let obs_text = reqs[2]
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == Role::User)
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    assert!(!obs_text.contains(&gh));
+    assert!(obs_text.contains("[REDACTED:github_token]"));
+
+    let mut saw_diff = false;
+    let mut saw_cmd = false;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            AgentEvent::DiffPreview { .. } => saw_diff = true,
+            AgentEvent::CommandExecuted { .. } => saw_cmd = true,
+            _ => {}
+        }
+    }
+    assert!(saw_diff && saw_cmd);
     Ok(())
 }

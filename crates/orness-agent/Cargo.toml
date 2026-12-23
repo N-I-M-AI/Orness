@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Bounded, observable Phase 2 agent execution engine and tool-call protocol parsers for ORNESS"
+description = "Bounded, observable Phase 3 agent execution engine with approval workflows and protocol parsers for ORNESS"
 
 [lints]
 workspace = true
@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 futures.workspace = true
 orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
 orness-tools = { path = "../orness-tools" }
 serde.workspace = true
 serde_json.workspace = true
