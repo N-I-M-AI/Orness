@@ -39,6 +39,18 @@ pub fn parse_model_response(
     response: &ChatResponse,
     max_calls: usize,
 ) -> ParsedTurn {
+    parse_model_response_with_tools(protocol, response, max_calls, &[])
+}
+
+/// Parses a model response using the registered `known_tools` list so standalone JSON tool calls
+/// and bare `tool_name(...)` pseudo-calls from small local models are safely handled or recovered
+/// without ever executing JSON embedded inside ordinary prose.
+pub fn parse_model_response_with_tools(
+    protocol: ToolCallProtocol,
+    response: &ChatResponse,
+    max_calls: usize,
+    known_tools: &[String],
+) -> ParsedTurn {
     let call_cap = max_calls.max(1);
 
     if matches!(
@@ -63,6 +75,14 @@ pub fn parse_model_response(
         }
         if let Some(parsed) = parse_fenced_tool_call(content, call_cap) {
             return parsed;
+        }
+        if !known_tools.is_empty() {
+            if let Some(parsed) = parse_standalone_json_tool_call(content, known_tools, call_cap) {
+                return parsed;
+            }
+            if let Some(malformed) = detect_bare_pseudo_tool_call(content, known_tools) {
+                return malformed;
+            }
         }
     }
 
@@ -305,6 +325,115 @@ fn strip_optional_code_fence(text: &str) -> &str {
     } else {
         text
     }
+}
+
+/// Accepts one or more consecutive standalone pure-JSON tool call objects (or a standalone
+/// ```` ```json ```` block with no surrounding prose) ONLY when every object's `"name"` matches an
+/// explicitly registered tool and top-level keys are limited to `{name, arguments|args, id}`.
+fn parse_standalone_json_tool_call(
+    content: &str,
+    known_tools: &[String],
+    call_cap: usize,
+) -> Option<ParsedTurn> {
+    let candidate = strip_standalone_json_fence(content)?;
+    if !candidate.starts_with('{') || !candidate.ends_with('}') {
+        return None;
+    }
+
+    let mut stream = serde_json::Deserializer::from_str(candidate).into_iter::<Value>();
+    let mut parsed_calls = Vec::new();
+    let mut raw_objects = Vec::new();
+
+    for item in &mut stream {
+        let value = item.ok()?;
+        let obj = value.as_object()?;
+        let name = obj.get("name")?.as_str()?.trim();
+        if !known_tools.iter().any(|t| t == name) {
+            return None;
+        }
+        // Reject arbitrary JSON objects with unrelated fields so prose/data objects are never executed.
+        let only_tool_keys = obj
+            .keys()
+            .all(|k| matches!(k.as_str(), "name" | "arguments" | "args" | "id"));
+        if !only_tool_keys || (!obj.contains_key("arguments") && !obj.contains_key("args")) {
+            return None;
+        }
+        raw_objects.push(value);
+    }
+
+    // Reject if any trailing non-whitespace text remained unparsed.
+    if !candidate[stream.byte_offset()..].trim().is_empty() || raw_objects.is_empty() {
+        return None;
+    }
+
+    for value in raw_objects {
+        let serialized = value.to_string();
+        match parse_tool_call_json(&serialized) {
+            Ok(call) => {
+                if parsed_calls.len() < call_cap {
+                    parsed_calls.push(ParsedToolCall {
+                        call,
+                        origin: ToolCallOrigin::TextStructured,
+                    });
+                }
+            }
+            Err(reason) => {
+                return Some(ParsedTurn::Malformed {
+                    raw_snippet: truncate_line_chars(&serialized, MAX_SNIPPET_CHARS),
+                    reason,
+                });
+            }
+        }
+    }
+
+    Some(ParsedTurn::ToolCalls {
+        preamble: String::new(),
+        calls: parsed_calls,
+    })
+}
+
+fn strip_standalone_json_fence(content: &str) -> Option<&str> {
+    let trimmed = content.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Some(trimmed);
+    }
+    if let Some(after_open) = trimmed.strip_prefix("```") {
+        let newline = after_open.find('\n')?;
+        let lang = after_open[..newline].trim().to_ascii_lowercase();
+        if !lang.is_empty() && lang != "json" {
+            return None;
+        }
+        let body = &after_open[newline + 1..];
+        let inner = body.trim_end().strip_suffix("```")?;
+        // Ensure there are no additional fences or prose outside this single block.
+        if inner.contains("```") {
+            return None;
+        }
+        return Some(inner.trim());
+    }
+    None
+}
+
+/// Detects when a small model emits a bare pseudo-function call such as
+/// `edit_file(path:pricing.py, new_text="...")` instead of `<tool_call>` JSON, returning
+/// `ParsedTurn::Malformed` so bounded recovery can coach the model cleanly.
+fn detect_bare_pseudo_tool_call(content: &str, known_tools: &[String]) -> Option<ParsedTurn> {
+    let trimmed = content.trim();
+    let candidate = strip_optional_code_fence(trimmed);
+    for tool in known_tools {
+        if let Some(rest) = candidate.strip_prefix(tool.as_str())
+            && rest.starts_with('(')
+            && candidate.ends_with(')')
+        {
+            return Some(ParsedTurn::Malformed {
+                raw_snippet: truncate_line_chars(candidate, MAX_SNIPPET_CHARS),
+                reason: format!(
+                    "bare function call '{tool}(...)' is not valid; wrap JSON inside <tool_call>{{\"name\":\"{tool}\",\"arguments\":{{...}}}}</tool_call>"
+                ),
+            });
+        }
+    }
+    None
 }
 
 fn json_type_name(value: &Value) -> &'static str {

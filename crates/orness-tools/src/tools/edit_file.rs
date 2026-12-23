@@ -106,7 +106,7 @@ fn prepare_edit(tool_name: &str, args: &Value, ctx: &ToolContext) -> Result<Prep
             return Err(OrnessError::ToolExecution {
                 tool: tool_name.to_string(),
                 message: format!(
-                    "old_text was not found in '{}'",
+                    "old_text was not found in '{}'; call read_file to inspect exact lines before retrying, or use write_file",
                     resolved.relative_display()
                 ),
             });

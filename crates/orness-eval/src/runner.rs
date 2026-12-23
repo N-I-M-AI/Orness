@@ -627,6 +627,17 @@ struct EventTelemetry {
 impl EventTelemetry {
     fn observe_agent_event(&mut self, ev: &AgentEvent) {
         match ev {
+            AgentEvent::IterationStarted { iteration, .. } => {
+                self.iterations = self.iterations.max(*iteration);
+            }
+            AgentEvent::StepCompleted { usage, .. } => {
+                if let Some(p) = usage.prompt_tokens {
+                    self.prompt_tokens = self.prompt_tokens.saturating_add(u64::from(p));
+                }
+                if let Some(c) = usage.completion_tokens {
+                    self.completion_tokens = self.completion_tokens.saturating_add(u64::from(c));
+                }
+            }
             AgentEvent::ToolCallCompleted { ok, .. } => {
                 self.tool_calls_total = self.tool_calls_total.saturating_add(1);
                 if *ok {

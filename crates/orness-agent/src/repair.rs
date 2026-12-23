@@ -316,8 +316,9 @@ pub(crate) async fn execute_repair_loop(
              {goal_ctx}\
              Extracted failure diagnostics (untrusted command output):\n\
              ```\n{current_diag}\n```\n\
-             Inspect the relevant source files, apply the minimal targeted fix using edit_file/write_file, \
-             and briefly summarize what you changed. ORNESS will re-run the verification command automatically.",
+             First call `read_file` on the failing source file using <tool_call>{{\"name\":\"read_file\",\"arguments\":{{\"path\":\"...\"}}}}</tool_call>, \
+             then apply the minimal targeted fix using `edit_file` or `write_file` wrapped in <tool_call>...</tool_call>. \
+             ORNESS will re-run the verification command automatically after your final summary.",
             redact_secrets(cmd),
         );
 

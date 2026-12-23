@@ -119,6 +119,17 @@ fn raw_file_extraction_handles_markers_fences_and_single_file_fallback() {
             .get("pricing.py")
             .is_some_and(|s| s.contains("return 99.0"))
     );
+
+    let bare_code = "def apply_discount(x, c=0.0):\n    return 12.5\n";
+    let extracted_bare = extract_raw_file_updates(bare_code, &task);
+    assert!(
+        extracted_bare
+            .get("pricing.py")
+            .is_some_and(|s| s.contains("return 12.5"))
+    );
+
+    let bare_prose = "You should change > to >= in pricing.py.";
+    assert!(extract_raw_file_updates(bare_prose, &task).is_empty());
 }
 
 #[tokio::test]

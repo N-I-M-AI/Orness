@@ -310,21 +310,61 @@ pub fn extract_raw_file_updates(text: &str, task: &EvalTask) -> BTreeMap<String,
 
     // Strategy 3: If no explicit path matched and there is exactly one code block + one primary
     // editable file in the task, apply it to that file so raw models are evaluated fairly.
-    if updates.is_empty() && unnamed_blocks.len() == 1 {
-        let editable: Vec<&str> = task
-            .files
-            .iter()
-            .filter(|f| !f.is_test)
-            .map(|f| f.path.as_str())
-            .collect();
-        if editable.len() == 1
-            && let Some(only_block) = unnamed_blocks.into_iter().next()
-        {
-            updates.insert(editable[0].to_string(), only_block);
+    let editable: Vec<&str> = task
+        .files
+        .iter()
+        .filter(|f| !f.is_test)
+        .map(|f| f.path.as_str())
+        .collect();
+    if updates.is_empty()
+        && unnamed_blocks.len() == 1
+        && editable.len() == 1
+        && let Some(only_block) = unnamed_blocks.into_iter().next()
+    {
+        updates.insert(editable[0].to_string(), only_block);
+    }
+
+    // Strategy 4: Fair fallback for single-editable-file tasks where a raw code model emits
+    // complete bare source code directly without markdown fences or file markers.
+    if updates.is_empty() && editable.len() == 1 {
+        let trimmed = text.trim();
+        if looks_like_bare_source_file(trimmed) {
+            updates.insert(editable[0].to_string(), format!("{trimmed}\n"));
         }
     }
 
     updates
+}
+
+fn looks_like_bare_source_file(text: &str) -> bool {
+    if text.is_empty() || text.contains("```") || text.starts_with('#') {
+        return false;
+    }
+    let first_line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("/*"))
+        .unwrap_or("");
+    let code_starters = [
+        "def ",
+        "class ",
+        "import ",
+        "from ",
+        "function ",
+        "export ",
+        "interface ",
+        "const ",
+        "let ",
+        "pub ",
+        "fn ",
+        "use ",
+        "struct ",
+        "public ",
+        "package ",
+    ];
+    code_starters
+        .iter()
+        .any(|prefix| first_line.starts_with(prefix))
 }
 
 fn find_matching_path<'a>(line: &str, known_paths: &[&'a str]) -> Option<&'a str> {

@@ -23,7 +23,7 @@ use crate::modes::{
     AgentMode, ReviewScope, StructuredPlan, StructuredReview, collect_review_context,
     parse_structured_plan, parse_structured_review,
 };
-use crate::parser::{ParsedTurn, parse_model_response};
+use crate::parser::{ParsedTurn, parse_model_response_with_tools};
 use crate::prompt::{
     build_agent_system_prompt_for_mode, build_plan_system_prompt, build_review_system_prompt,
     format_tool_observation, format_workspace_context_block, malformed_call_repair_prompt,
@@ -218,7 +218,12 @@ impl AgentEngine {
                 .saturating_add(goal_tokens)
                 .saturating_add(128),
         );
-        let context_cap = cfg.budget.repo_tokens.min(headroom);
+        let review_repo_cap = if cfg.mode == AgentMode::Review {
+            cfg.budget.repo_tokens.min(256)
+        } else {
+            cfg.budget.repo_tokens
+        };
+        let context_cap = review_repo_cap.min(headroom);
 
         if context_cap >= 32
             && (cfg.inject_repo_context
@@ -602,10 +607,11 @@ impl AgentEngine {
                 });
             }
 
-            let parsed = parse_model_response(
+            let parsed = parse_model_response_with_tools(
                 cfg.profile.tool_call_protocol,
                 &response,
                 cfg.agent.max_tool_calls_per_turn as usize,
+                &tool_names,
             );
 
             match parsed {
