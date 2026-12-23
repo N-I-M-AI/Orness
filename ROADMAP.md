@@ -1,0 +1,30 @@
+# ORNESS Roadmap
+
+- [x] **Phase 1 — Foundation and inference**
+  - Architecture docs, Cargo workspace (`orness-core`, `orness-providers`, `orness-cli`)
+  - Layered TOML configuration, 4,096-token `ContextBudget`
+  - Verified NIM-2 Coder 7B, NIM-3 Coder 30B MoE, and generic profiles
+  - Ollama HTTP/NDJSON streaming provider, retry logic, `<think>` stream splitter
+  - Deterministic `MockProvider`
+  - Diagnostics (`doctor`), model listing/inspection (`models`), profiles, config management
+  - Basic interactive streaming CLI with Ctrl-C cancellation
+- [ ] **Phase 2 — Agent engine** *(awaiting user approval)*
+  - Agent state machine, bounded loop, repeated-action detection
+  - Structured tool calling (native + text-structured recovery)
+  - Tool registry, read-only filesystem tools, ripgrep repository search
+- [ ] **Phase 3 — Editing and execution**
+  - Targeted code editing, unified diffs, atomic writes, undo/rollback
+  - Permission enforcement (`read-only`, `review`, `workspace-auto`)
+  - Terminal execution, Git integration, checkpoints
+- [ ] **Phase 4 — Context and memory**
+  - Repository indexing, Tree-sitter symbol extraction
+  - Token-aware selection, automatic context compression
+  - SQLite persistence, `ORNESS.md`, session resumption
+- [ ] **Phase 5 — Terminal experience**
+  - Full Ratatui interface, streaming rendering, approval dialogs, syntax highlighting, slash commands
+- [ ] **Phase 6 — Advanced intelligence**
+  - Planning & review modes, test-driven repair, llama.cpp/LM Studio/vLLM/OpenAI-compatible providers, model routing, MCP client
+- [ ] **Phase 7 — Evaluation and optimization**
+  - Reproducible isolated benchmarks comparing raw vs ORNESS-wrapped NIM-2 & NIM-3 across Python, Java, JS, TS, Rust
+- [ ] **Phase 8 — Release**
+  - Cross-platform builds, install scripts, GitHub Actions CI, release binaries, final docs & integration suite

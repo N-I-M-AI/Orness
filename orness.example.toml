@@ -1,0 +1,42 @@
+# ORNESS — Example Configuration (Phase 1)
+# Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
+
+[general]
+default_model = "nim-2-coder"
+permission_mode = "review" # read-only | review | workspace-auto
+stream = true
+show_thinking = true
+
+[provider]
+kind = "ollama" # ollama | mock (llamacpp, lmstudio, vllm, openai-compatible scheduled for Phase 6)
+ollama_url = "http://127.0.0.1:11434"
+keep_alive = "5m"
+connect_timeout_secs = 5
+request_timeout_secs = 180
+max_retries = 2
+
+[context]
+context_window = 4096
+system_tokens = 384
+user_tokens = 512
+repo_tokens = 768
+tool_definitions_tokens = 512
+tool_results_tokens = 512
+history_tokens = 512
+response_reserve_tokens = 896
+
+[generation]
+# Optional global overrides layered over the active model profile.
+# temperature = 0.2
+# top_p = 0.95
+# max_tokens = 896
+
+[logging]
+level = "warn" # trace | debug | info | warn | error | off
+json = false
+# file = "orness.log"
+
+# Example profile override:
+# [profiles.nim-2-coder]
+# default_context_window = 8192
+# default_params = { temperature = 0.15 }
