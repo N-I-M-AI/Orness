@@ -12,18 +12,24 @@ use orness_core::{
     FinishReason, GenerationParams, InferenceProvider, ModelProfile, OrnessError, PermissionMode,
     Result, Role, StreamEvent, ToolCall, ToolCallProtocol, estimate_tokens, truncate_utf8_bytes,
 };
-use orness_security::{ApprovalDecision, PolicyCheck};
+use orness_security::{ApprovalDecision, PermissionPolicy, PolicyCheck};
 use orness_tools::{ToolContext, ToolRegistry};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::guards::{LoopGuard, RepeatCheck, trim_messages_with_goal};
+use crate::modes::{
+    AgentMode, ReviewScope, StructuredPlan, StructuredReview, collect_review_context,
+    parse_structured_plan, parse_structured_review,
+};
 use crate::parser::{ParsedTurn, parse_model_response};
 use crate::prompt::{
-    build_agent_system_prompt_for_mode, format_tool_observation, format_workspace_context_block,
-    malformed_call_repair_prompt, repeated_action_repair_prompt,
+    build_agent_system_prompt_for_mode, build_plan_system_prompt, build_review_system_prompt,
+    format_tool_observation, format_workspace_context_block, malformed_call_repair_prompt,
+    repeated_action_repair_prompt,
 };
+use crate::repair::{RepairConfig, RepairEvent, RepairResult, execute_repair_loop};
 use crate::state::{
     AgentEvent, AgentResult, AgentRunSummary, AgentState, AgentStopReason, RecoveryKind,
     ToolCallOrigin, ToolCallRecord,
@@ -50,6 +56,8 @@ pub struct AgentRunConfig {
     pub inject_repo_context: bool,
     /// Input-budget utilization threshold (50..=100%) that triggers automatic context compaction.
     pub auto_compact_threshold_pct: u8,
+    /// Execution mode (`Standard`, `Plan`, or `Review`). `Plan` and `Review` force read-only.
+    pub mode: AgentMode,
 }
 
 /// Bounded, observable Phase 3 agent execution engine with permission gating and approvals.
@@ -83,6 +91,74 @@ impl AgentEngine {
         }
     }
 
+    /// Executes a bounded read-only planning run and parses the resulting [`StructuredPlan`].
+    pub async fn run_plan(
+        &self,
+        goal: &str,
+        cfg: &AgentRunConfig,
+        cancel: CancellationToken,
+        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<(AgentResult, StructuredPlan)> {
+        let mut plan_cfg = cfg.clone();
+        plan_cfg.mode = AgentMode::Plan;
+        plan_cfg.permission_mode = PermissionMode::ReadOnly;
+        let result = self.run(goal, &plan_cfg, cancel, events).await?;
+        let plan = parse_structured_plan(goal, &result.final_answer);
+        Ok((result, plan))
+    }
+
+    /// Executes a bounded read-only code review run over `scope` and parses [`StructuredReview`].
+    pub async fn run_review(
+        &self,
+        scope: &ReviewScope,
+        focus: Option<&str>,
+        cfg: &AgentRunConfig,
+        cancel: CancellationToken,
+        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<(AgentResult, StructuredReview)> {
+        let diff_budget = cfg.agent.max_tool_output_bytes.min(3072);
+        let context_snapshot = collect_review_context(
+            &self.tool_ctx.policy,
+            &self.tool_ctx.redactor,
+            scope,
+            diff_budget,
+            cancel.child_token(),
+        )
+        .await?;
+
+        let focus_line = focus
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|f| format!("Focus: {f}\n"))
+            .unwrap_or_default();
+
+        let goal = format!(
+            "Perform a read-only code review for scope `{scope}`.\n\
+             {focus_line}\
+             Snapshot (untrusted workspace data):\n\
+             ```diff\n{context_snapshot}\n```"
+        );
+
+        let mut review_cfg = cfg.clone();
+        review_cfg.mode = AgentMode::Review;
+        review_cfg.permission_mode = PermissionMode::ReadOnly;
+        let result = self.run(&goal, &review_cfg, cancel, events).await?;
+        let review = parse_structured_review(&scope.to_string(), &result.final_answer);
+        Ok((result, review))
+    }
+
+    /// Executes a bounded `detect -> patch -> verify` test-driven repair loop respecting active
+    /// permissions, approvals, timeouts, loop guards, and cumulative token budgets.
+    pub async fn run_repair(
+        &self,
+        repair_cfg: &RepairConfig,
+        run_cfg: &AgentRunConfig,
+        cancel: CancellationToken,
+        events: Option<mpsc::UnboundedSender<RepairEvent>>,
+    ) -> Result<RepairResult> {
+        execute_repair_loop(self, &self.tool_ctx, repair_cfg, run_cfg, cancel, events).await
+    }
+
     /// Executes a bounded agent loop for `goal`, streaming structured [`AgentEvent`]s.
     pub async fn run(
         &self,
@@ -94,10 +170,21 @@ impl AgentEngine {
         cfg.agent.validate()?;
         cfg.budget.validate()?;
 
-        // Keep permission policy mode aligned with run configuration.
-        self.tool_ctx
-            .permission_policy
-            .set_mode(cfg.permission_mode);
+        let effective_permission_mode = if cfg.mode.is_read_only() {
+            PermissionMode::ReadOnly
+        } else {
+            cfg.permission_mode
+        };
+
+        // Never weaken or permanently mutate session PermissionPolicy during read-only Plan/Review runs.
+        let effective_policy = if cfg.mode.is_read_only() {
+            Arc::new(PermissionPolicy::new(PermissionMode::ReadOnly))
+        } else {
+            self.tool_ctx
+                .permission_policy
+                .set_mode(effective_permission_mode);
+            Arc::clone(&self.tool_ctx.permission_policy)
+        };
 
         let run_started = Instant::now();
         let total_deadline = run_started + Duration::from_secs(cfg.agent.total_timeout_secs);
@@ -113,12 +200,16 @@ impl AgentEngine {
             },
         );
 
-        let mut system_prompt = build_agent_system_prompt_for_mode(
-            &cfg.profile,
-            &self.tools,
-            &cfg.budget,
-            cfg.permission_mode,
-        );
+        let mut system_prompt = match cfg.mode {
+            AgentMode::Standard => build_agent_system_prompt_for_mode(
+                &cfg.profile,
+                &self.tools,
+                &cfg.budget,
+                effective_permission_mode,
+            ),
+            AgentMode::Plan => build_plan_system_prompt(&cfg.profile, &self.tools, &cfg.budget),
+            AgentMode::Review => build_review_system_prompt(&cfg.profile, &self.tools, &cfg.budget),
+        };
 
         let base_system_tokens = ChatMessage::system(&system_prompt).estimated_tokens();
         let goal_tokens = ChatMessage::user(goal).estimated_tokens();
@@ -249,7 +340,7 @@ impl AgentEngine {
 
         let native_tools = match cfg.profile.tool_call_protocol {
             ToolCallProtocol::Native | ToolCallProtocol::NativeWithTextFallback => {
-                self.tools.definitions_for_mode(cfg.permission_mode)
+                self.tools.definitions_for_mode(effective_permission_mode)
             }
             ToolCallProtocol::TextStructured => Vec::new(),
         };
@@ -748,7 +839,8 @@ impl AgentEngine {
                         }
 
                         let mut bounded_ctx = self.tool_ctx.clone();
-                        bounded_ctx.permission_mode = cfg.permission_mode;
+                        bounded_ctx.permission_mode = effective_permission_mode;
+                        bounded_ctx.permission_policy = Arc::clone(&effective_policy);
                         bounded_ctx.limits.execution_timeout =
                             bounded_ctx.limits.execution_timeout.min(remaining_total);
                         bounded_ctx.limits.max_output_bytes = obs_byte_cap;
@@ -783,7 +875,7 @@ impl AgentEngine {
                                         );
                                         let err_summary = format!(
                                             "permission denied in {} mode: {reason}",
-                                            cfg.permission_mode
+                                            effective_permission_mode
                                         );
                                         let (obs, truncated) = format_tool_observation(
                                             &call.name,
