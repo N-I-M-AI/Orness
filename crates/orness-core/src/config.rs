@@ -1093,7 +1093,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 7)
+        r#"# ORNESS configuration (v0.1.0)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]

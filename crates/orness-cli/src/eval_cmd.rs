@@ -54,7 +54,7 @@ pub async fn run_eval_list(
         return Ok(());
     }
 
-    println!("{}", theme.violet("ORNESS Evaluation Suite (Phase 7)"));
+    println!("{}", theme.violet("ORNESS Evaluation Suite"));
     println!(
         "{}",
         theme.muted("────────────────────────────────────────")

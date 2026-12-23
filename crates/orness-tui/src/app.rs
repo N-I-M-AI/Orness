@@ -350,7 +350,7 @@ impl TuiApp {
             ""
         };
         let summary = format!(
-            "ORNESS v0.1.0 · Phase 7 Interactive Terminal UI{mock_tag}\n\
+            "ORNESS v0.1.0 · Interactive Terminal UI{mock_tag}\n\
              model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count} · mcp: {mcp_label}\n\
              memory: {mem_label} · instructions: {instr_label} · /plan /review /repair /mcp · F1 help",
             self.session.backend_model,
