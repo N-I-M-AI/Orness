@@ -64,7 +64,10 @@ pub fn build_agent_system_prompt_for_mode(
 
 /// Neutralizes closing `</tool_result>` tags (case-insensitively) inside untrusted tool output.
 pub fn sanitize_untrusted_tool_content(content: &str) -> String {
-    let needle = "</tool_result>";
+    sanitize_closing_tag(content, "</tool_result>", "&lt;/tool_result&gt;")
+}
+
+fn sanitize_closing_tag(content: &str, needle: &str, replacement: &str) -> String {
     let lower = content.to_ascii_lowercase();
     if !lower.contains(needle) {
         return content.to_string();
@@ -75,11 +78,56 @@ pub fn sanitize_untrusted_tool_content(content: &str) -> String {
     while let Some(rel) = lower[cursor..].find(needle) {
         let pos = cursor + rel;
         out.push_str(&content[cursor..pos]);
-        out.push_str("&lt;/tool_result&gt;");
+        out.push_str(replacement);
         cursor = pos + needle.len();
     }
     out.push_str(&content[cursor..]);
     out
+}
+
+/// Formats bounded, redacted workspace instructions, project memories, and repository symbol map
+/// for injection into the agent system prompt.
+pub fn format_workspace_context_block(
+    instructions: Option<&str>,
+    memories: Option<&str>,
+    repo_map: Option<&str>,
+) -> Option<String> {
+    let mut sections = Vec::new();
+    if let Some(instr) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe = sanitize_closing_tag(
+            &redact_secrets(instr),
+            "</workspace_context>",
+            "&lt;/workspace_context&gt;",
+        );
+        sections.push(format!("[Workspace Instructions (ORNESS.md)]\n{safe}"));
+    }
+    if let Some(mem) = memories.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe = sanitize_closing_tag(
+            &redact_secrets(mem),
+            "</workspace_context>",
+            "&lt;/workspace_context&gt;",
+        );
+        sections.push(format!("[Project Memory]\n{safe}"));
+    }
+    if let Some(map) = repo_map.map(str::trim).filter(|s| !s.is_empty()) {
+        let safe = sanitize_closing_tag(
+            &sanitize_untrusted_tool_content(&redact_secrets(map)),
+            "</workspace_context>",
+            "&lt;/workspace_context&gt;",
+        );
+        sections.push(format!(
+            "[Indexed Repository Context (untrusted workspace data)]\n{safe}"
+        ));
+    }
+
+    if sections.is_empty() {
+        return None;
+    }
+
+    Some(format!(
+        "<workspace_context>\n{}\n</workspace_context>",
+        sections.join("\n\n")
+    ))
 }
 
 /// Wraps redacted, bounded, sanitized tool output inside an explicit untrusted-data envelope.

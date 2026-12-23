@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Typed tool registry, unified diffs, atomic writes, undo snapshots, and Phase 3 editing/terminal/git tools for ORNESS"
+description = "Typed tool registry, unified diffs, atomic writes, undo snapshots, and Phase 4 workspace/editing/terminal/git tools for ORNESS"
 
 [lints]
 workspace = true
@@ -16,6 +16,7 @@ globset.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
+orness-context = { path = "../orness-context" }
 orness-core = { path = "../orness-core" }
 orness-git = { path = "../orness-git" }
 orness-security = { path = "../orness-security" }

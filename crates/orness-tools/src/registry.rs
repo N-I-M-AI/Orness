@@ -15,8 +15,8 @@ use crate::limits::truncate_utf8_bytes;
 use crate::schema::validate_arguments;
 use crate::tools::{
     DeleteFileTool, EditFileTool, FindFilesTool, GitBranchTool, GitCheckpointTool, GitCommitTool,
-    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, ReadFileTool, RunCommandTool,
-    SearchCodeTool, WriteFileTool,
+    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, ReadFileTool, RepoMapTool,
+    RunCommandTool, SearchCodeTool, WriteFileTool,
 };
 use crate::traits::{Tool, ToolContext, ToolOutput};
 
@@ -80,6 +80,14 @@ impl ToolRegistry {
         for tool in phase3 {
             registry.tools.insert(tool.name().to_string(), tool);
         }
+        registry
+    }
+
+    /// Creates a registry populated with all 15 Phase 4 tools (Phase 3 tools + `repo_map`).
+    pub fn with_phase4_defaults() -> Self {
+        let mut registry = Self::with_phase3_defaults();
+        let repo_map: Arc<dyn Tool> = Arc::new(RepoMapTool::new());
+        registry.tools.insert(repo_map.name().to_string(), repo_map);
         registry
     }
 

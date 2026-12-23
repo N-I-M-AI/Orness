@@ -194,6 +194,20 @@ pub enum AgentEvent {
         kind: RecoveryKind,
         message: String,
     },
+    ContextInjected {
+        indexed_files: usize,
+        total_symbols: usize,
+        selected_files: usize,
+        repo_tokens: u32,
+        instructions_tokens: u32,
+        memory_tokens: u32,
+    },
+    ContextCompacted {
+        iteration: u32,
+        compacted_messages: usize,
+        tokens_before: u32,
+        tokens_after: u32,
+    },
     ContextTrimmed {
         iteration: u32,
         dropped_messages: usize,

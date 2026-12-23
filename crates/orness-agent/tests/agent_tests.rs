@@ -57,6 +57,10 @@ fn make_run_cfg(profile_id: &str, agent: AgentConfig) -> AgentRunConfig {
         generation_overrides: GenerationParams::default(),
         agent,
         prior_history: Vec::new(),
+        workspace_instructions: None,
+        project_memories: None,
+        inject_repo_context: true,
+        auto_compact_threshold_pct: 80,
     }
 }
 
@@ -832,5 +836,137 @@ async fn phase3_workspace_auto_emits_events_redacts_secrets_and_gates_destructiv
         }
     }
     assert!(saw_diff && saw_cmd);
+    Ok(())
+}
+
+#[tokio::test]
+async fn phase4_context_injection_repo_map_tool_and_auto_compaction()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let ws = setup_workspace()?;
+    let mock = Arc::new(MockProvider::new());
+    mock.enqueue(MockResponse::content([
+        "<tool_call>{\"name\":\"repo_map\",\"arguments\":{\"query\":\"answer\",\"max_tokens\":256}}</tool_call>",
+    ]));
+    mock.enqueue(MockResponse::content([
+        "Indexed workspace shows pub fn answer() in src/lib.rs.",
+    ]));
+
+    let agent_cfg = AgentConfig::default();
+    let policy = Arc::new(WorkspacePolicy::new(ws.path())?);
+    let ctx = ToolContext::readonly(policy, ToolLimits::from_agent_config(&agent_cfg));
+    let engine = AgentEngine::new(
+        mock.clone(),
+        Arc::new(ToolRegistry::with_phase4_defaults()),
+        ctx,
+    );
+
+    let mut run_cfg = make_run_cfg("nim-2-coder", agent_cfg);
+    run_cfg.workspace_instructions = Some("Always cite file paths concisely.".to_string());
+    run_cfg.project_memories = Some("- architecture: single library crate".to_string());
+    run_cfg.inject_repo_context = true;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let res = engine
+        .run(
+            "Where is answer() defined?",
+            &run_cfg,
+            CancellationToken::new(),
+            Some(tx),
+        )
+        .await?;
+    assert_eq!(res.stop_reason, AgentStopReason::Completed);
+    assert_eq!(res.tool_calls.len(), 1);
+    assert_eq!(res.tool_calls[0].tool_name, "repo_map");
+    assert!(res.tool_calls[0].ok);
+
+    let first_sys = &mock.recorded_requests()[0].messages[0].content;
+    assert!(first_sys.contains("<workspace_context>"));
+    assert!(first_sys.contains("Always cite file paths concisely."));
+    assert!(first_sys.contains("single library crate"));
+    assert!(first_sys.contains("src/lib.rs"));
+    assert!(first_sys.contains("answer"));
+    assert!(!first_sys.contains("SECRET_KEY"));
+
+    let mut saw_injected = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let AgentEvent::ContextInjected {
+            indexed_files,
+            total_symbols,
+            instructions_tokens,
+            memory_tokens,
+            ..
+        } = ev
+        {
+            assert!(indexed_files >= 2);
+            assert!(total_symbols >= 1);
+            assert!(instructions_tokens > 0);
+            assert!(memory_tokens > 0);
+            saw_injected = true;
+        }
+    }
+    assert!(saw_injected);
+
+    // Verify automatic compaction triggers under tight context budget with verbose prior turns.
+    let mock2 = Arc::new(MockProvider::new());
+    mock2.enqueue(MockResponse::content(["Compacted and answered cleanly."]));
+
+    let policy2 = Arc::new(WorkspacePolicy::new(ws.path())?);
+    let ctx2 = ToolContext::readonly(policy2, ToolLimits::default());
+    let engine2 = AgentEngine::new(
+        mock2.clone(),
+        Arc::new(ToolRegistry::with_readonly_defaults()),
+        ctx2,
+    );
+
+    let tight_budget = ContextBudget {
+        context_window: 1024,
+        system_tokens: 256,
+        user_tokens: 128,
+        repo_tokens: 64,
+        tool_definitions_tokens: 128,
+        tool_results_tokens: 128,
+        history_tokens: 256,
+        response_reserve_tokens: 64,
+    };
+    let mut cfg2 = make_run_cfg("nim-2-coder", AgentConfig::default());
+    cfg2.budget = tight_budget;
+    cfg2.inject_repo_context = false;
+    cfg2.auto_compact_threshold_pct = 50;
+    cfg2.prior_history = vec![
+        ChatMessage::user("Earlier question 1 about src/lib.rs"),
+        ChatMessage::assistant("a".repeat(260)),
+        ChatMessage::user("Earlier question 2 about Cargo.toml"),
+        ChatMessage::assistant("b".repeat(260)),
+        ChatMessage::user("Earlier question 3 about tests"),
+        ChatMessage::assistant("c".repeat(260)),
+    ];
+
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let res2 = engine2
+        .run(
+            "Final question after long history",
+            &cfg2,
+            CancellationToken::new(),
+            Some(tx2),
+        )
+        .await?;
+    assert_eq!(res2.stop_reason, AgentStopReason::Completed);
+
+    let mut saw_compacted = false;
+    while let Ok(ev) = rx2.try_recv() {
+        if let AgentEvent::ContextCompacted {
+            compacted_messages,
+            tokens_before,
+            tokens_after,
+            ..
+        } = ev
+        {
+            assert!(compacted_messages > 0);
+            assert!(tokens_after <= tight_budget.input_budget());
+            assert!(tokens_after <= tokens_before);
+            saw_compacted = true;
+        }
+    }
+    assert!(saw_compacted);
     Ok(())
 }
