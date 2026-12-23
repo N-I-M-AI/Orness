@@ -1200,6 +1200,7 @@ name = "orness-agent"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "orness-context",
  "orness-core",
  "orness-providers",
  "orness-security",
@@ -1222,8 +1223,10 @@ dependencies = [
  "crossterm",
  "futures",
  "orness-agent",
+ "orness-context",
  "orness-core",
  "orness-git",
+ "orness-memory",
  "orness-providers",
  "orness-security",
  "orness-tools",
@@ -1353,6 +1356,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "orness-context",
  "orness-core",
  "orness-git",
  "orness-security",
