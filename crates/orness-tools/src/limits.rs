@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use orness_core::AgentConfig;
 
-/// Execution and output caps applied to read-only tools to protect small context windows.
+pub use orness_core::{truncate_line_chars, truncate_utf8_bytes};
+
+/// Execution and output caps applied to tools to protect small context windows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolLimits {
     pub max_output_bytes: usize,
@@ -50,46 +52,5 @@ impl ToolLimits {
             execution_timeout: Duration::from_secs(cfg.tool_timeout_secs),
             ..Self::default()
         }
-    }
-}
-
-/// Truncates `text` safely at a UTF-8 character boundary so the returned string fits within
-/// `max_bytes` (including a compact truncation notice when truncated).
-///
-/// Uses an explicit `is_char_boundary` loop for Rust 1.85 compatibility.
-pub fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_string(), false);
-    }
-
-    let notice = "\n... [output truncated]";
-    let content_budget = max_bytes.saturating_sub(notice.len());
-    let mut end = content_budget.min(text.len());
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    let mut out = String::with_capacity(end.saturating_add(notice.len()));
-    out.push_str(&text[..end]);
-    if out.len().saturating_add(notice.len()) <= max_bytes {
-        out.push_str(notice);
-    } else if out.is_empty() && max_bytes > 0 {
-        let mut fallback = max_bytes.min(text.len());
-        while fallback > 0 && !text.is_char_boundary(fallback) {
-            fallback -= 1;
-        }
-        out.push_str(&text[..fallback]);
-    }
-    (out, true)
-}
-
-/// Truncates a single line to at most `max_chars` Unicode scalar values, appending `"..."` if cut.
-pub fn truncate_line_chars(line: &str, max_chars: usize) -> String {
-    let mut chars = line.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
     }
 }

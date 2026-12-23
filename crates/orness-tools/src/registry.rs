@@ -3,17 +3,24 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use orness_core::{OrnessError, Result, ToolDefinition, estimate_tokens};
+use orness_core::{
+    OrnessError, PermissionMode, Result, ToolAccess, ToolDefinition, estimate_tokens,
+};
+use orness_security::{ApprovalRequest, PermissionGrant};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::limits::truncate_utf8_bytes;
 use crate::schema::validate_arguments;
-use crate::tools::{FindFilesTool, ListDirectoryTool, ReadFileTool, SearchCodeTool};
+use crate::tools::{
+    DeleteFileTool, EditFileTool, FindFilesTool, GitBranchTool, GitCheckpointTool, GitCommitTool,
+    GitDiffTool, GitLogTool, GitStatusTool, ListDirectoryTool, ReadFileTool, RunCommandTool,
+    SearchCodeTool, WriteFileTool,
+};
 use crate::traits::{Tool, ToolContext, ToolOutput};
 
-/// Typed registry managing authorized ORNESS tools, validation, timeouts, and output caps.
+/// Typed registry managing authorized ORNESS tools, validation, approvals, timeouts, redaction, and output caps.
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
 }
@@ -55,6 +62,27 @@ impl ToolRegistry {
         registry
     }
 
+    /// Creates a registry populated with all 14 Phase 3 read-only, editing, terminal, and Git tools.
+    pub fn with_phase3_defaults() -> Self {
+        let mut registry = Self::with_readonly_defaults();
+        let phase3: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(EditFileTool::new()),
+            Arc::new(WriteFileTool::new()),
+            Arc::new(DeleteFileTool::new()),
+            Arc::new(RunCommandTool::new()),
+            Arc::new(GitStatusTool::new()),
+            Arc::new(GitDiffTool::new()),
+            Arc::new(GitLogTool::new()),
+            Arc::new(GitBranchTool::new()),
+            Arc::new(GitCommitTool::new()),
+            Arc::new(GitCheckpointTool::new()),
+        ];
+        for tool in phase3 {
+            registry.tools.insert(tool.name().to_string(), tool);
+        }
+        registry
+    }
+
     /// Registers a tool, rejecting duplicate names.
     pub fn register(&mut self, tool: Arc<dyn Tool>) -> Result<()> {
         let name = tool.name().to_string();
@@ -82,10 +110,27 @@ impl ToolRegistry {
         self.tools.values().map(|t| t.definition()).collect()
     }
 
+    /// Returns native [`ToolDefinition`] schemas permitted in `mode`.
+    pub fn definitions_for_mode(&self, mode: PermissionMode) -> Vec<ToolDefinition> {
+        self.tools
+            .values()
+            .filter(|t| is_tool_visible_in_mode(t.as_ref(), mode))
+            .map(|t| t.definition())
+            .collect()
+    }
+
     /// Renders a concise tool catalog sized for small-model system prompts.
     pub fn render_compact_prompt(&self, max_tokens: u32) -> String {
+        self.render_compact_prompt_for_mode(PermissionMode::WorkspaceAuto, max_tokens)
+    }
+
+    /// Renders a concise tool catalog filtered and annotated for `mode`.
+    pub fn render_compact_prompt_for_mode(&self, mode: PermissionMode, max_tokens: u32) -> String {
         let mut out = String::new();
         for tool in self.tools.values() {
+            if !is_tool_visible_in_mode(tool.as_ref(), mode) {
+                continue;
+            }
             let line = format_compact_signature(tool.as_ref());
             let candidate = if out.is_empty() {
                 line.clone()
@@ -100,12 +145,68 @@ impl ToolRegistry {
         out
     }
 
-    /// Validates, executes, times out, and bounds the output of a registered tool.
+    /// Validates arguments and prepares a structured [`ApprovalRequest`] when gating is needed.
+    pub async fn prepare_approval(
+        &self,
+        name: &str,
+        args: &Value,
+        ctx: &ToolContext,
+    ) -> Result<Option<ApprovalRequest>> {
+        let tool = self.get(name).ok_or_else(|| OrnessError::ToolNotFound {
+            name: name.to_string(),
+        })?;
+        validate_arguments(tool.name(), &tool.parameters_schema(), args)?;
+        let access = tool.access_for_args(args);
+        if let Some(req) = tool.prepare_approval(args, ctx).await? {
+            return Ok(Some(req));
+        }
+        if access.is_mutating() {
+            return Ok(Some(ApprovalRequest {
+                id: ctx.permission_policy.next_request_id(),
+                tool_name: tool.name().to_string(),
+                access,
+                summary: format!("execute '{}'", tool.name()),
+                target: None,
+                diff_preview: None,
+                command_preview: None,
+                destructive: false,
+                session_scope: format!("{access}:{}", tool.name()),
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Validates, authorizes (if mutating), executes, redacts, times out, and bounds a tool call.
     pub async fn execute(
         &self,
         name: &str,
         args: Value,
         ctx: &ToolContext,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput> {
+        if cancel.is_cancelled() {
+            return Err(OrnessError::Cancelled);
+        }
+        let approval = self.prepare_approval(name, &args, ctx).await?;
+        let grant = match approval {
+            Some(req) => Some(
+                ctx.permission_policy
+                    .authorize(&req, ctx.approval_handler.as_ref(), cancel.clone())
+                    .await?,
+            ),
+            None => None,
+        };
+        self.execute_authorized(name, args, ctx, grant.as_ref(), cancel)
+            .await
+    }
+
+    /// Validates and executes a tool using an already-issued [`PermissionGrant`] (or `None` for read-only).
+    pub async fn execute_authorized(
+        &self,
+        name: &str,
+        args: Value,
+        ctx: &ToolContext,
+        grant: Option<&PermissionGrant>,
         cancel: CancellationToken,
     ) -> Result<ToolOutput> {
         let tool = self.get(name).ok_or_else(|| OrnessError::ToolNotFound {
@@ -118,6 +219,15 @@ impl ToolRegistry {
 
         validate_arguments(tool.name(), &tool.parameters_schema(), &args)?;
 
+        let access = tool.access_for_args(&args);
+        if access.is_mutating() && !grant.is_some_and(|g| g.matches(tool.name(), access, false)) {
+            return Err(OrnessError::PermissionDenied {
+                action: tool.name().to_string(),
+                mode: ctx.permission_policy.mode(),
+                reason: "missing valid permission grant for mutating tool".to_string(),
+            });
+        }
+
         let started = Instant::now();
         let timeout_dur = ctx.limits.execution_timeout;
         let child_cancel = cancel.child_token();
@@ -127,7 +237,7 @@ impl ToolRegistry {
                 child_cancel.cancel();
                 return Err(OrnessError::Cancelled);
             }
-            timed = tokio::time::timeout(timeout_dur, tool.execute(args, ctx, child_cancel.clone())) => {
+            timed = tokio::time::timeout(timeout_dur, tool.execute_with_grant(args, ctx, grant, child_cancel.clone())) => {
                 match timed {
                     Ok(res) => res,
                     Err(_) => {
@@ -142,20 +252,32 @@ impl ToolRegistry {
         };
 
         let mut output = exec_res?;
+        output.summary = ctx.redactor.redact(&output.summary);
+        let redacted_content = ctx.redactor.redact(&output.content);
         let (bounded, was_truncated) =
-            truncate_utf8_bytes(&output.content, ctx.limits.max_output_bytes);
+            truncate_utf8_bytes(&redacted_content, ctx.limits.max_output_bytes);
         output.content = bounded;
         output.truncated = output.truncated || was_truncated;
         output.duration_ms = started.elapsed().as_millis() as u64;
 
         debug!(
             tool = %output.tool_name,
+            access = %access,
             truncated = output.truncated,
             duration_ms = output.duration_ms,
             "tool execution completed"
         );
         Ok(output)
     }
+}
+
+fn is_tool_visible_in_mode(tool: &dyn Tool, mode: PermissionMode) -> bool {
+    if mode != PermissionMode::ReadOnly {
+        return true;
+    }
+    // Tools whose default is read-only OR that have safe read-only sub-actions (git_branch list, git_checkpoint list)
+    matches!(tool.access(), ToolAccess::ReadOnly)
+        || matches!(tool.name(), "git_branch" | "git_checkpoint")
 }
 
 fn format_compact_signature(tool: &dyn Tool) -> String {
@@ -179,12 +301,17 @@ fn format_compact_signature(tool: &dyn Tool) -> String {
                     } else {
                         "?"
                     };
-                    format!("{key}{opt}: {kind}")
+                    format!("{key}{opt}:{kind}")
                 })
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(",")
         })
         .unwrap_or_default();
 
-    format!("- {}({params}): {}", tool.name(), tool.description())
+    format!(
+        "- {}({params})[{}]: {}",
+        tool.name(),
+        tool.access(),
+        tool.description()
+    )
 }

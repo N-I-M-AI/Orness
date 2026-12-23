@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use orness_core::{OrnessError, PermissionMode, Result, estimate_tokens};
+use orness_core::{OrnessError, Result, estimate_tokens};
 use orness_tools::{
     ReadFileTool, Tool, ToolContext, ToolLimits, ToolOutput, ToolRegistry, WorkspacePolicy,
     truncate_utf8_bytes, validate_arguments,
@@ -11,11 +11,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 fn make_ctx(root: &std::path::Path) -> Result<ToolContext> {
-    Ok(ToolContext {
-        policy: Arc::new(WorkspacePolicy::new(root)?),
-        limits: ToolLimits::default(),
-        permission_mode: PermissionMode::ReadOnly,
-    })
+    Ok(ToolContext::readonly(
+        Arc::new(WorkspacePolicy::new(root)?),
+        ToolLimits::default(),
+    ))
 }
 
 fn setup_workspace() -> std::result::Result<tempfile::TempDir, Box<dyn std::error::Error>> {
