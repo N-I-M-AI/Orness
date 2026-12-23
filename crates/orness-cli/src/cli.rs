@@ -106,6 +106,14 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_color: bool,
 
+    /// Launch the interactive Ratatui terminal UI (requires an interactive TTY).
+    #[arg(long, global = true, conflicts_with = "no_tui")]
+    pub tui: bool,
+
+    /// Disable the Ratatui TUI and use the line-based streaming REPL instead.
+    #[arg(long, global = true)]
+    pub no_tui: bool,
+
     /// Enable verbose diagnostic logging (debug level).
     #[arg(short, long, global = true)]
     pub verbose: bool,
@@ -249,6 +257,16 @@ mod tests {
         let no_mem = Cli::try_parse_from(["orness", "--no-memory"])?;
         assert!(no_mem.no_memory);
         assert!(Cli::try_parse_from(["orness", "--resume", "--session", "x"]).is_err());
+
+        let tui_flag = Cli::try_parse_from(["orness", "--tui"])?;
+        assert!(tui_flag.tui);
+        assert!(!tui_flag.no_tui);
+
+        let no_tui_flag = Cli::try_parse_from(["orness", "--no-tui"])?;
+        assert!(no_tui_flag.no_tui);
+        assert!(!no_tui_flag.tui);
+
+        assert!(Cli::try_parse_from(["orness", "--tui", "--no-tui"]).is_err());
         Ok(())
     }
 }

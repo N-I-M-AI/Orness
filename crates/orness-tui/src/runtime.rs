@@ -156,7 +156,10 @@ pub async fn run_tui(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let loop_result: Result<()> = loop {
-        if let Err(source) = guard.terminal_mut().draw(|frame| render_app(frame, &mut app)) {
+        if let Err(source) = guard
+            .terminal_mut()
+            .draw(|frame| render_app(frame, &mut app))
+        {
             break Err(OrnessError::Io {
                 path: PathBuf::from("tty"),
                 source,

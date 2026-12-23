@@ -56,7 +56,7 @@ pub async fn run_interactive(
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 4 (Context Indexing, Compaction & SQLite Memory)"),
+        theme.muted("v0.1.0 · Phase 5 (Line REPL · Ratatui TUI available on interactive TTY)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -434,7 +434,7 @@ async fn handle_slash_command(
             return Ok(true);
         }
         "/help" => {
-            println!("{}", theme.violet("ORNESS Commands (Phase 1–4)"));
+            println!("{}", theme.violet("ORNESS Commands (Phase 1–5)"));
             println!("  /help                           Show this command list");
             println!("  /agent [on|off|<prompt>]        Toggle or invoke bounded agent mode");
             println!("  /tools                          List Phase 4 tools with access classes");

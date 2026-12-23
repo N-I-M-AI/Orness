@@ -24,7 +24,6 @@ impl CodeLang {
     /// Resolves a markdown fence info string into a known [`CodeLang`].
     pub fn parse(info: &str) -> Self {
         let token = info
-            .trim()
             .split_whitespace()
             .next()
             .unwrap_or("")
@@ -102,7 +101,10 @@ pub fn render_markdown_lines(input: &str, theme: TuiTheme) -> Vec<Line<'static>>
             let hashes = trimmed.chars().take_while(|c| *c == '#').count();
             if hashes <= 6 && trimmed.chars().nth(hashes) == Some(' ') {
                 let heading = trimmed.get(hashes + 1..).unwrap_or(trimmed);
-                lines.push(Line::from(Span::styled(heading.to_string(), theme.accent())));
+                lines.push(Line::from(Span::styled(
+                    heading.to_string(),
+                    theme.accent(),
+                )));
                 continue;
             }
         }
@@ -124,10 +126,7 @@ pub fn render_markdown_lines(input: &str, theme: TuiTheme) -> Vec<Line<'static>>
     }
 
     if in_fence {
-        lines.push(Line::from(Span::styled(
-            "└─ (streaming...)",
-            theme.muted(),
-        )));
+        lines.push(Line::from(Span::styled("└─ (streaming...)", theme.muted())));
     }
 
     lines
@@ -230,7 +229,11 @@ pub fn highlight_code_line(line: &str, lang: CodeLang, theme: TuiTheme) -> Vec<S
 
         // Rust attributes `#[...]` or Python/Java decorators `@name`
         if (ch == '#' && lang == CodeLang::Rust && i + 1 < len && chars[i + 1] == '[')
-            || (ch == '@' && matches!(lang, CodeLang::Python | CodeLang::Java | CodeLang::TypeScript))
+            || (ch == '@'
+                && matches!(
+                    lang,
+                    CodeLang::Python | CodeLang::Java | CodeLang::TypeScript
+                ))
         {
             flush_plain(&mut plain_buf, &mut spans);
             let start = i;
@@ -254,7 +257,14 @@ pub fn highlight_code_line(line: &str, lang: CodeLang, theme: TuiTheme) -> Vec<S
         }
 
         // String literals (`"`, `'`, `` ` ``)
-        if ch == '"' || ch == '\'' || (ch == '`' && matches!(lang, CodeLang::TypeScript | CodeLang::JavaScript | CodeLang::Shell)) {
+        if ch == '"'
+            || ch == '\''
+            || (ch == '`'
+                && matches!(
+                    lang,
+                    CodeLang::TypeScript | CodeLang::JavaScript | CodeLang::Shell
+                ))
+        {
             // Avoid treating Rust lifetimes `'a` as single-quoted strings.
             let is_rust_lifetime = ch == '\''
                 && lang == CodeLang::Rust
@@ -653,8 +663,21 @@ fn is_keyword(word: &str, lang: CodeLang) -> bool {
         ),
         CodeLang::Diff | CodeLang::Generic => matches!(
             word,
-            "fn" | "def" | "class" | "struct" | "enum" | "let" | "const" | "if" | "else"
-                | "for" | "while" | "return" | "true" | "false" | "null" | "None"
+            "fn" | "def"
+                | "class"
+                | "struct"
+                | "enum"
+                | "let"
+                | "const"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "return"
+                | "true"
+                | "false"
+                | "null"
+                | "None"
         ),
     }
 }
@@ -694,8 +717,19 @@ fn is_type_name(word: &str, lang: CodeLang) -> bool {
         CodeLang::TypeScript | CodeLang::JavaScript | CodeLang::Java | CodeLang::Python => {
             matches!(
                 word,
-                "string" | "number" | "boolean" | "int" | "float" | "dict" | "list" | "tuple"
-                    | "Promise" | "Array" | "Record" | "Map" | "Set"
+                "string"
+                    | "number"
+                    | "boolean"
+                    | "int"
+                    | "float"
+                    | "dict"
+                    | "list"
+                    | "tuple"
+                    | "Promise"
+                    | "Array"
+                    | "Record"
+                    | "Map"
+                    | "Set"
             ) || word.chars().next().is_some_and(char::is_uppercase)
         }
         _ => false,

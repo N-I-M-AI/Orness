@@ -39,6 +39,7 @@ fn cli_mock_doctor_profiles_config_and_single_prompt() -> Result<(), Box<dyn std
     assert!(check_names.contains(&"agent"));
     assert!(check_names.contains(&"security"));
     assert!(check_names.contains(&"terminal"));
+    assert!(check_names.contains(&"tui"));
     assert!(check_names.contains(&"git"));
     assert!(check_names.contains(&"context"));
     assert!(check_names.contains(&"instructions"));
@@ -887,5 +888,96 @@ fn cli_phase4_repl_memory_compact_and_resume_commands() -> Result<(), Box<dyn st
     assert!(stdout.contains("Persisted Workspace Sessions"));
     assert!(stdout.contains("Resumed session"));
     assert!(stdout.contains("Deleted memory 'build_cmd'"));
+    Ok(())
+}
+
+#[test]
+fn cli_phase5_doctor_tui_check_and_non_tty_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let ws = tempfile::tempdir()?;
+
+    // 1. `orness doctor --json` reports the `tui` check with non-TTY fallback and color status.
+    let doc = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args([
+            "--provider",
+            "mock",
+            "--no-memory",
+            "--no-color",
+            "doctor",
+            "--json",
+        ])
+        .output()?;
+    assert!(
+        doc.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&doc.stderr)
+    );
+    let report: Value = serde_json::from_slice(&doc.stdout)?;
+    let tui_check = report["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["name"] == "tui"))
+        .ok_or("missing 'tui' check in doctor report")?;
+    assert_eq!(tui_check["status"], "ok");
+    let summary = tui_check["summary"].as_str().unwrap_or("");
+    assert!(summary.contains("ratatui TUI ready"));
+    assert!(summary.contains("non-TTY"));
+    assert!(summary.contains("color=disabled"));
+
+    // 2. Interactive launch without TTY (piped stdin) automatically falls back to the line REPL.
+    let mut child = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args(["--provider", "mock", "--no-memory", "--no-color"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(b"/help\n/exit\n")?;
+    }
+    let out = child.wait_with_output()?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout)?;
+    assert!(stdout.contains("Phase 5"));
+    assert!(stdout.contains("ORNESS Commands (Phase 1–5)"));
+
+    // 3. Explicit `--no-tui` works identically for line-based REPL.
+    let mut no_tui = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args([
+            "--provider",
+            "mock",
+            "--no-memory",
+            "--no-color",
+            "--no-tui",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = no_tui.stdin.take() {
+        stdin.write_all(b"/status\n/exit\n")?;
+    }
+    let no_tui_out = no_tui.wait_with_output()?;
+    assert!(no_tui_out.status.success());
+    assert!(String::from_utf8(no_tui_out.stdout)?.contains("Session Status"));
+
+    // 4. Explicit `--tui` without a TTY fails cleanly with an actionable error message.
+    let forced_tui = Command::new(orness_bin())
+        .current_dir(ws.path())
+        .args(["--provider", "mock", "--no-memory", "--tui"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    assert!(!forced_tui.status.success());
+    let err_text = String::from_utf8(forced_tui.stderr)?;
+    assert!(err_text.contains("--tui requires an interactive TTY terminal"));
     Ok(())
 }

@@ -62,9 +62,14 @@ pub fn dispatch_slash_command(
             lines.push("  Up / Down           Prompt history (or move lines)".to_string());
             lines.push("  PgUp / PgDn / End   Scroll conversation viewport".to_string());
             lines.push("  Ctrl+T              Toggle <think> reasoning blocks".to_string());
-            lines.push("  Ctrl+B              Toggle side/overlay drawer (Context / Diff / Help)".to_string());
+            lines.push(
+                "  Ctrl+B              Toggle side/overlay drawer (Context / Diff / Help)"
+                    .to_string(),
+            );
             lines.push("  F1 / F3 / F4        Open Help / Context / Diff drawer".to_string());
-            lines.push("  Ctrl+C              Cancel active generation/agent (twice to exit)".to_string());
+            lines.push(
+                "  Ctrl+C              Cancel active generation/agent (twice to exit)".to_string(),
+            );
             lines.push(String::new());
             lines.push("Roadmap commands (/plan, /review scheduled for Phase 6).".to_string());
             SlashAction::Entries(vec![TranscriptEntry::notice(
@@ -104,7 +109,10 @@ pub fn dispatch_slash_command(
             }
             SlashAction::Entries(vec![TranscriptEntry::notice(
                 NoticeTone::Info,
-                format!("Registered Tools ({} total · mode: {mode})", tool_reg.list().len()),
+                format!(
+                    "Registered Tools ({} total · mode: {mode})",
+                    tool_reg.list().len()
+                ),
                 lines.join("\n"),
             )])
         }
@@ -802,7 +810,9 @@ fn handle_resume_command(arg: Option<&str>, session: &mut ChatSession) -> Transc
                         )
                     })
                     .collect();
-                lines.push("Use `/resume <id>` or `/resume latest` to restore a session.".to_string());
+                lines.push(
+                    "Use `/resume <id>` or `/resume latest` to restore a session.".to_string(),
+                );
                 TranscriptEntry::notice(
                     NoticeTone::Info,
                     format!("Persisted Workspace Sessions ({})", sessions.len()),

@@ -131,10 +131,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         Span::styled(" · perm:", theme.muted()),
         Span::styled(app.session.permission_mode.to_string(), perm_style),
         Span::styled(" · ctx ", theme.muted()),
-        Span::styled(
-            format!("{used}/{limit} {meter_bar} {pct:.0}%"),
-            meter_style,
-        ),
+        Span::styled(format!("{used}/{limit} {meter_bar} {pct:.0}%"), meter_style),
         status_span,
     ]);
 
@@ -501,10 +498,7 @@ fn build_help_drawer_lines(theme: TuiTheme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(Span::styled("Keyboard Shortcuts", theme.accent())),
         Line::from(Span::styled("  Enter             Submit", theme.text())),
-        Line::from(Span::styled(
-            "  Alt+Enter/Ctrl+J  New line",
-            theme.text(),
-        )),
+        Line::from(Span::styled("  Alt+Enter/Ctrl+J  New line", theme.text())),
         Line::from(Span::styled(
             "  Tab               Slash complete / tab",
             theme.text(),
@@ -649,7 +643,10 @@ fn render_completion_popup(
 
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
-        .title(Span::styled(" Slash Commands (Tab to complete) ", theme.accent()))
+        .title(Span::styled(
+            " Slash Commands (Tab to complete) ",
+            theme.accent(),
+        ))
         .borders(Borders::ALL)
         .border_style(theme.border_active());
     frame.render_widget(Paragraph::new(lines).block(block), popup_area);
@@ -672,7 +669,10 @@ fn render_approval_modal(
     };
 
     let block = Block::default()
-        .title(Span::styled(title, border_style.add_modifier(Modifier::BOLD)))
+        .title(Span::styled(
+            title,
+            border_style.add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_style(border_style);
 
@@ -723,7 +723,10 @@ fn render_approval_modal(
     }
     if let Some(diff) = &req.diff_preview {
         lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled("Unified Diff Preview:", theme.muted())));
+        lines.push(Line::from(Span::styled(
+            "Unified Diff Preview:",
+            theme.muted(),
+        )));
         lines.extend(render_diff_lines(diff, "  ", theme));
     }
     if let Some(notice) = &modal.notice {

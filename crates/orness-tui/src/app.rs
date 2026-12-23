@@ -144,7 +144,7 @@ pub enum AppEvent {
     ApprovalRequested(PendingApproval),
     SlashCompleted {
         entries: Vec<TranscriptEntry>,
-        switched_model: Option<(ModelProfile, String)>,
+        switched_model: Option<Box<(ModelProfile, String)>>,
     },
     TurnError(String),
     TurnCancelled,
@@ -425,11 +425,7 @@ impl TuiApp {
                 return;
             }
             (KeyCode::Char('b'), m) if m.contains(KeyModifiers::CONTROL) => {
-                if self.drawer_open {
-                    self.drawer_open = false;
-                } else {
-                    self.drawer_open = true;
-                }
+                self.drawer_open = !self.drawer_open;
                 return;
             }
             (KeyCode::F(1), _) => {
@@ -714,7 +710,7 @@ impl TuiApp {
                 run_async_slash_job(job, provider, registry, snapshot).await;
             let _ = tx.send(AppEvent::SlashCompleted {
                 entries,
-                switched_model,
+                switched_model: switched_model.map(Box::new),
             });
         });
     }
@@ -1095,7 +1091,8 @@ impl TuiApp {
                 entries,
                 switched_model,
             } => {
-                if let Some((profile, backend_model)) = switched_model {
+                if let Some(boxed) = switched_model {
+                    let (profile, backend_model) = *boxed;
                     self.session.switch_model(profile, backend_model);
                 }
                 self.transcript.extend(entries);
@@ -1157,9 +1154,7 @@ impl TuiApp {
                 self.transcript.push(TranscriptEntry::ToolActivity {
                     badge: format!("iter {iteration}/{max_iterations}"),
                     ok: None,
-                    summary: format!(
-                        "ctx≈{estimated_prompt_tokens}/{context_window} ({pct:.0}%)"
-                    ),
+                    summary: format!("ctx≈{estimated_prompt_tokens}/{context_window} ({pct:.0}%)"),
                 });
             }
             AgentEvent::ThinkingDelta { text, .. } => {
@@ -1241,7 +1236,11 @@ impl TuiApp {
             } => {
                 let trunc = if truncated { " · truncated" } else { "" };
                 self.transcript.push(TranscriptEntry::ToolActivity {
-                    badge: if ok { "✓".to_string() } else { "✗".to_string() },
+                    badge: if ok {
+                        "✓".to_string()
+                    } else {
+                        "✗".to_string()
+                    },
                     ok: Some(ok),
                     summary: format!(
                         "{tool_name}: {} · {duration_ms}ms{trunc}",
@@ -1339,7 +1338,10 @@ impl TuiApp {
     }
 
     pub fn scroll_down(&mut self, lines: u16) {
-        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(self.max_scroll);
+        self.scroll_offset = self
+            .scroll_offset
+            .saturating_add(lines)
+            .min(self.max_scroll);
         if self.scroll_offset >= self.max_scroll {
             self.auto_scroll = true;
         }
