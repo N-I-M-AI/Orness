@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="344" viewBox="0 0 1200 344" role="img" aria-labelledby="title desc">
+  <title id="title">ORNESS</title>
+  <desc id="desc">A local-first coding agent for your terminal. A violet orbital ring surrounds a mint terminal prompt.</desc>
+  <defs>
+    <radialGradient id="sky" cx="79%" cy="48%" r="72%">
+      <stop stop-color="#30205b"/><stop offset=".55" stop-color="#15132a"/><stop offset="1" stop-color="#0c0d17"/>
+    </radialGradient>
+    <linearGradient id="ink" x2="1" y2="1">
+      <stop stop-color="#85ffe0"/><stop offset=".32" stop-color="#aba4ff"/><stop offset=".7" stop-color="#8659ff"/><stop offset="1" stop-color="#e0b7ff"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#aaa4e9" opacity=".22"/>
+    </pattern>
+    <ellipse id="orbit" rx="152" ry="84"/>
+    <g id="fan">
+      <use xlink:href="#orbit"/><use xlink:href="#orbit" transform="rotate(5)"/>
+      <use xlink:href="#orbit" transform="rotate(10)"/><use xlink:href="#orbit" transform="rotate(15)"/>
+      <use xlink:href="#orbit" transform="rotate(20)"/><use xlink:href="#orbit" transform="rotate(25)"/>
+    </g>
+  </defs>
+  <rect width="1200" height="344" rx="22" fill="url(#sky)"/>
+  <rect x="648" width="540" height="344" fill="url(#dots)"/>
+  <g font-family="Helvetica, Arial, sans-serif">
+    <text x="77" y="86" fill="#86f7d7" font-size="18" font-weight="bold" letter-spacing="5">NIM AI  /  DEVELOPER TOOLS</text>
+    <text x="69" y="201" fill="#faf8ff" font-size="119" font-weight="bold" letter-spacing="3">ORNESS</text>
+    <text x="76" y="263" fill="#d4cfee" font-size="31">A local-first coding agent for your terminal.</text>
+  </g>
+  <g transform="translate(931 172)" fill="none" stroke="url(#ink)" stroke-width="1.6">
+    <use xlink:href="#fan"/><use xlink:href="#fan" transform="rotate(30)"/>
+    <use xlink:href="#fan" transform="rotate(60)"/><use xlink:href="#fan" transform="rotate(90)"/>
+    <use xlink:href="#fan" transform="rotate(120)"/><use xlink:href="#fan" transform="rotate(150)"/>
+    <path d="M-37 -25 L-10 0 -37 25 M4 25 H39" stroke="#8affde" stroke-linecap="round" stroke-linejoin="round" stroke-width="10"/>
+  </g>
+</svg>

@@ -1,161 +1,129 @@
-# ORNESS
+<h1 align="center">
+  <img src="docs/orness.svg" width="100%" alt="ORNESS — A local-first coding agent for your terminal">
+</h1>
 
-[![CI](https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml/badge.svg)](https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml)
-[![Release](https://github.com/N-I-M-AI/Orness/actions/workflows/release.yml/badge.svg)](https://github.com/N-I-M-AI/Orness/actions/workflows/release.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml"><img src="https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-ffb68a?style=flat-square" alt="Rust 1.85 or later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-b5a2ff?style=flat-square" alt="Apache 2.0 license"></a>
+</p>
 
-**ORNESS** is a local-first AI coding agent harness written in Rust and engineered specifically for **NIM AI** language models (`NIM-2 Coder 7B` and `NIM-3 Coder 30B MoE`), optimized for consumer hardware (Apple M2 16 GB unified memory, RTX 4060 8 GB).
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#from-failing-test-to-reviewed-patch">Walkthrough</a> ·
+  <a href="#models-and-providers">Models</a> ·
+  <a href="#local-benchmark">Benchmark</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-> **Current Status:** **v0.1.0 — Phase 8 Complete (Release Ready).**
-> All 8 roadmap phases are implemented and verified across **13 active Rust crates**, **106 deterministic offline tests**, cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, plus MSRV `1.85.0`), multi-target release packaging (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`), SHA-256 verified install scripts, optimized release binary verification, and live local **NIM-2 Coder 7B** validation.
+**Give a local model a failing test, then inspect the patch in your terminal.** ORNESS can trace code across files, propose a plan, make edits with your approval, and rerun the test. With a local inference server, you can do all of this without a cloud API key.
 
-## Installation
-
-ORNESS **never downloads AI model weights automatically**. Installers fetch only the prebuilt `orness` binary archive and verify its SHA-256 checksum against `SHA256SUMS.txt`.
-
-### macOS & Linux (Installer Script)
-
-```bash
-# Inspect detected target, URLs, and install path without downloading
-./scripts/install.sh --dry-run
-
-# Install latest GitHub Release (verifies SHA-256 before installing to ~/.local/bin)
-curl -fsSL https://raw.githubusercontent.com/N-I-M-AI/Orness/main/scripts/install.sh | bash
-
-# Pin a specific version and custom install directory
-./scripts/install.sh --version v0.1.0 --install-dir "$HOME/.local/bin"
-```
-
-Supported prebuilt Unix targets: `aarch64-apple-darwin` (Apple Silicon macOS), `x86_64-apple-darwin` (Intel macOS), and `x86_64-unknown-linux-gnu` (Linux x86_64).
-
-### Windows (PowerShell Installer)
-
-```powershell
-# Preview target, URLs, and install path without downloading
-.\scripts\install.ps1 -DryRun
-
-# Install latest GitHub Release (verifies SHA-256 against SHA256SUMS.txt)
-.\scripts\install.ps1 -Version v0.1.0 -InstallDir "$env:LOCALAPPDATA\Programs\orness\bin"
-```
-
-Supported prebuilt Windows target: `x86_64-pc-windows-msvc`.
-
-### Build From Source & Local Release Packaging
-
-Requires stable Rust (MSRV **1.85+**, Edition 2024, `resolver = "3"`):
-
-```bash
-cargo build --release --locked -p orness-cli
-./target/release/orness --version
-./target/release/orness doctor
-
-# Reproducibly package a local release archive + verified SHA256SUMS.txt into target/release-dist/
-./scripts/package-release.sh
-```
-
-## Workspace Crates (13 Active)
-
-- `crates/orness-core`: Domain types (`ToolAccess`, `PermissionMode`, `TaskRole`), `OrnessError` (including `Context`, `Memory`, `Mcp`), UTF-8-safe truncation helpers, layered TOML config (`ProviderConfig` with secret-redacted `Debug`/display, `RoutingConfig`, `McpConfig`/`McpServerConfig`, `AgentConfig`, `TerminalConfig`, `MemoryConfig`, `TuiConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
-- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming), `OpenAiCompatProvider` (HTTP/SSE streaming for `llamacpp`, `lmstudio`, `vllm`, `openai-compatible` with `reasoning_content` + inline `<think>` splitting, incremental native tool calls, `/v1/models`, retries, cancellation, and API-key/header redaction), deterministic `MockProvider` (`mock-phase8`), and provider factory.
-- `crates/orness-security`: Single-source-of-truth `WorkspacePolicy`, application-layer `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant`, `mcp-gated:` explicit approval enforcement, destructive-action gating, pluggable `ApprovalHandler`, and `SecretRedactor`.
-- `crates/orness-terminal`: Managed `TerminalRunner` (`run_command`) enforcing workspace `cwd`, timeouts, `CancellationToken` termination, bounded UTF-8-safe stdout/stderr truncation, secret redaction, and destructive-command heuristics (application-layer only — no OS-level sandboxing).
-- `crates/orness-git`: Shell-free `GitClient` providing read-only inspection (`status`, `diff`, `log`, `list_branches`), controlled mutations (`branch`, `commit` blocking sensitive files), non-destructive & destructive rollback checkpoints, and explicit destructive-operation approval guards.
-- `crates/orness-context`: `.gitignore`- and `WorkspacePolicy`-compliant `RepoIndex`, Tree-sitter symbol extraction (`Rust`, `Python`, `TypeScript`, `TSX`, `JavaScript`, `Java`), token-aware relevance scoring & multi-snippet selection (`select_relevant_context` prioritizing non-test implementation files), and automatic/manual conversation compaction (`compact_conversation`).
-- `crates/orness-memory`: Secret-redacted local SQLite `MemoryStore` (`rusqlite 0.39.0` bundled) for sessions, turns, and project memories, plus bounded `WorkspacePolicy`-checked `ORNESS.md` instruction loading (`load_workspace_instructions`).
-- `crates/orness-mcp`: Real MCP JSON-RPC 2.0 stdio client (`McpStdioClient`, `McpManager`) implementing `initialize` handshake, paginated `tools/list`, bounded/redacted/tag-neutralized `tools/call`, timeouts, cancellation, and clean child-process teardown (application-layer trust boundaries only; never claims OS-level sandboxing).
-- `crates/orness-tools`: `ToolRegistry` (15 built-in tools + dynamic `mcp:<server>:<tool>` `McpToolAdapter` wrappers with JSON-key-friendly compact prompt signatures), strict JSON Schema validation, unified diff previews (`similar 3.3.0`), atomic writes, bounded in-session `UndoHistory`, and tool wrappers for workspace/editing/terminal/Git/MCP operations.
-- `crates/orness-agent`: Bounded agent state machine (`AgentMode::{Standard, Plan, Review}`), `run_plan` (`StructuredPlan`), `run_review` (`StructuredReview` + `ReviewScope`), bounded test-driven repair loop (`run_repair` / `RepairResult` / `extract_failure_diagnostics`), automatic context injection & compaction, `TextStructured` & `NativeWithTextFallback` parsers (including prose-safe standalone/multi-JSON tool parsing and bare pseudo-call recovery), mutation-aware `LoopGuard`, redacted untrusted `<tool_result>` envelope, and structured `AgentEvent` / `RepairEvent` streams.
-- `crates/orness-tui`: Full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal interface sharing `ChatSession`, featuring graphite/violet & `NO_COLOR` themes, header status bar with mode/routing/MCP badges & context utilization meter, streaming viewport with collapsible `<think>` blocks, pure-Rust syntax highlighting & colored diffs, async channel-backed `TuiApprovalHandler` modal dialogs, multi-line `PromptEditor` with history & slash completion (21 commands including `/plan`, `/review`, `/repair`, `/mcp`), responsive `Context` / `Diff / Undo` / `Help` drawers, and RAII terminal cleanup.
-- `crates/orness-eval`: Reproducible isolated `tempfile` multi-language benchmark harness (`Python`, `Java`, `JavaScript`, `TypeScript`, `Rust`) comparing **Raw Model** vs **ORNESS-Wrapped** runs under identical 4,096-token `ContextBudget` constraints, with graceful host toolchain probing, automated command/structured-output verifiers, non-destructive isolated approval handling, and secret-redacted JSON + Markdown comparison reports.
-- `crates/orness-cli`: `orness` binary launching the Ratatui TUI on interactive TTYs (`--tui` / `--no-tui` / automatic non-TTY REPL fallback), single-shot `--plan`, `--review`, `--repair <cmd>`, `--agent`, `eval list` / `eval run`, `--provider <ollama|llamacpp|lmstudio|vllm|openai-compatible|mock>`, `--openai-url`, `--api-key`, `--no-mcp`, all Phase 1–8 flags, `doctor`, `models`, `profiles`, and `config`.
+Built in Rust for [NIM AI](https://huggingface.co/NIM-AI) coding models, ORNESS works within a **4,096-token context window** by default. It uses Tree-sitter to find relevant definitions, prioritizes implementation files, and compacts older turns as the conversation grows.
 
 ## Quickstart
 
-### Prerequisites
+Install [Rust 1.85 or later](https://rustup.rs/) and Git, then run the following from your terminal on macOS, Linux, or Windows.
 
-- Stable Rust toolchain (MSRV 1.85+; verified on `rustc 1.100.0` and CI MSRV `1.85.0`)
-- `git` (for `git_*` tools, `/review`, and `orness doctor` Git check)
-- Local inference server: [Ollama](https://ollama.com) (`http://127.0.0.1:11434`), `llama-server` (`llamacpp`, `http://127.0.0.1:8080/v1`), LM Studio (`lmstudio`, `http://127.0.0.1:1234/v1`), vLLM (`vllm`, `http://127.0.0.1:8000/v1`), or `--provider mock` for zero-network offline operation.
-- Optional language runtimes for `orness eval run`: `python3`, `javac`/`java`, `node` (v22.6+/24+ native TS or `tsc` + `node`), and `rustc`. Missing runtimes are reported honestly as skipped rather than failing or fabricating passes.
+```sh
+git clone https://github.com/N-I-M-AI/Orness.git
+cd Orness
+cargo install --locked --path crates/orness-cli
+orness --provider mock --no-mcp --no-memory
+```
 
-### Offline Verification & Test Suite (No Model Weights Required)
+This opens the terminal UI with **simulated responses**. Try `/help`, `/tools`, and `/context`, then type `/exit`. No inference server or model download is required for this demo.
 
-All **106 deterministic tests** and offline smoke commands run with Ratatui `TestBackend`, `MockProvider`, `wiremock`, mock stdio MCP servers, and isolated `tempfile` workspaces/Git repositories/SQLite DBs — no model weights are pulled automatically and mock outputs are clearly labeled `SIMULATED` (not real model benchmarks):
+For a real session, start [Ollama](https://ollama.com/) with a model installed. Run these commands from the repository you want to explore.
 
-```bash
+```sh
+orness doctor
+orness models
+orness --model nim-2-coder --plan "Trace the CLI entry point and identify where flags are validated."
+```
+
+Replace `nim-2-coder` with a tag from `orness models` if you use another model. Run `orness` for the interactive UI or `orness --no-tui` for a line-based session.
+
+<details>
+<summary>Install a model or use a prebuilt binary</summary>
+
+ORNESS never downloads weights automatically. To install NIM-2 Coder 7B yourself with Ollama, allow about 4.7 GB for this quantized model.
+
+```sh
+ollama pull hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M
+```
+
+Check [GitHub Releases](https://github.com/N-I-M-AI/Orness/releases) for published binaries. If no release is listed, use the source install above. The [macOS and Linux installer](scripts/install.sh) and [Windows installer](scripts/install.ps1) verify downloaded archives against the release checksums. Preview the target and install location from a cloned repository with `bash scripts/install.sh --dry-run` or `.\scripts\install.ps1 -DryRun`.
+
+</details>
+
+## From failing test to reviewed patch
+
+Suppose a Rust project fails a test for an empty shopping cart. Start with a read-only investigation, then let ORNESS try a fix in a trusted checkout.
+
+```sh
+# 1. Find the relevant code without changing files.
+orness --plan "Trace how an empty cart reaches checkout. Which tests cover it?"
+
+# 2. Run the failing test, attempt a patch, and rerun it within a bounded loop.
+orness --permission-mode review --repair "cargo test empty_cart"
+
+# 3. Review the working changes and check the full suite yourself.
+orness --review working
+git diff
+cargo test
+```
+
+Substitute your own test command in step 2. Both `--plan` and `--review` are read-only. For a task without a failing test, try `orness --agent "Add a regression test for an empty cart"`.
+
+| In an interactive session | What you can do |
+| --- | --- |
+| `/diff` · `/undo` | Inspect changes and undo an edit from this session. |
+| `/context` · `/compact` | Check token usage and condense older messages. |
+| `/resume latest` · `/memory status` | Pick up a local session and inspect project memory. |
+| `/permissions read-only` · `/mcp tools` | Restrict actions and inspect tools from configured MCP servers. |
+
+## Models and providers
+
+The default provider is Ollama at `http://127.0.0.1:11434`. Built-in profiles cover **NIM-2 Coder 7B** and **NIM-3 Coder 30B MoE**. Use `orness profiles` to inspect them.
+
+| Server | Provider flag | Default base URL |
+| --- | --- | --- |
+| Ollama | `--provider ollama` | `http://127.0.0.1:11434` |
+| llama.cpp | `--provider llamacpp` | `http://127.0.0.1:8080/v1` |
+| LM Studio | `--provider lmstudio` | `http://127.0.0.1:1234/v1` |
+| vLLM | `--provider vllm` | `http://127.0.0.1:8000/v1` |
+
+For another OpenAI-compatible server, use `--provider openai-compatible --openai-url <base-url>` and set `ORNESS_API_KEY` if required. See the [example configuration](orness.example.toml) for model routing, permissions, context budgets, and MCP servers. Put project-specific instructions in `ORNESS.md` at the repository root.
+
+> [!IMPORTANT]
+> **Your provider receives the prompts and code context you send it.** Choose a local endpoint to keep inference on your machine. ORNESS enforces application-level permissions. Commands and MCP servers run with your operating system privileges. Start with `--readonly --no-mcp --no-memory` when exploring unfamiliar code, and read the [security guide](SECURITY.md) before enabling tools.
+
+## Local benchmark
+
+How much can tools help a 7B model? In one run on an **Apple M2 with 16 GB of memory**, NIM-2 Coder 7B (`Q4_K_M`) passed **4 of 10 tasks with ORNESS** and **2 of 10 in a single prompt**. The two additional passes were a JavaScript shopping-cart fix and a Java interval-merging fix.
+
+| Same model, 4,096-token window | Tasks passed | Mean time per task | Total tokens across all turns |
+| --- | ---: | ---: | ---: |
+| Single prompt | 2/10 | 34.7 s | 8,289 |
+| ORNESS agent | 4/10 | 60.9 s | 91,426 |
+
+The agent spent more time and tokens on repeated calls. Six tasks still failed or timed out. This small run used local Ollama inference with seed 42 and temperature 0.2. It measures this setup only.
+
+Try the suite on your hardware. It covers Python, Java, JavaScript, TypeScript, and Rust. Missing toolchains are reported as skipped. The verifiers execute generated code in temporary directories, so use an environment you trust for running it.
+
+```sh
+orness eval list
+orness --model nim-2-coder eval run --mode compare --seed 42 --task-timeout 180 --output results.json
+```
+
+## Contributing
+
+Start with the [contributor guide](CONTRIBUTING.md) and [architecture overview](ARCHITECTURE.md). The deterministic test suite uses mock providers, temporary repositories, and local test servers. It requires no model weights.
+
+```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --release --locked -p orness-cli
-
-./target/release/orness --provider mock doctor --json
-./target/release/orness --provider mock eval list --json
-./target/release/orness --provider mock                          # Launches Ratatui TUI on interactive TTY (auto-falls back to REPL if piped)
-./target/release/orness --provider mock --no-tui                 # Force line-based streaming REPL
 ```
 
-### CI & Release Automation (`.github/workflows/`)
-
-- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** Runs on pushes to `main` / `testing-main` and PRs across `ubuntu-latest`, `macos-latest`, and `windows-latest` (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked -p orness-cli`, offline release binary smoke checks, installer dry-run checks, plus an MSRV `1.85.0` `cargo check` and `cargo metadata` audit). 100% deterministic and offline-safe.
-- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Triggered on `v*` tags and `workflow_dispatch`, building stripped optimized binaries for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc`, packaging `.tar.gz` / `.zip` archives with `LICENSE`, `README.md`, and `orness.example.toml`, generating & verifying `SHA256SUMS.txt`, and publishing GitHub Release artifacts.
-
-### Real Local NIM-2 Coder 7B Verification & Evaluation Results (Live Local Inference)
-
-Measured live on `macos/aarch64` (Apple M2, 8 cores, `16.0 GiB` RAM) against locally installed Ollama (`v0.40.25`) serving `hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M` (`qwen2`, 7.62B, `Q4_K_M`, 4.4 GiB, 4,096-token `ContextBudget`, `temp=0.20`, `seed=42`, all 5 host toolchains ready: `Python 3.15.2`, `javac 24.0.1`, `node v24.13.1`, `rustc 1.100.0`):
-
-- **Phase 8 release binary live smoke check (`target/release/orness`, 18 MB stripped):** Verified `orness doctor` (`Ollama v0.40.25, 4ms`, `NIM-2 Coder 7B comfortable`, 15 built-in tools, Tree-sitter 141 files / 1,417 symbols), `orness models`, and single-shot read-only streaming chat (`19.7 tok/s`, `in:71 out:13`, `ctx≈1%/4096`).
-
-| Stage | Variant | Passed / Eval | Pass Rate | Avg Iter | Tool Calls (OK%) | Malformed / Recoveries | Total Tokens (Avg) | Avg Latency |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Pre-Optimization Baseline** | `raw` | 2/10 | 20.0% | 1.00 | 0 (-) | 0 / 0 | 8,289 (829) | 46,923 ms |
-| **Pre-Optimization Baseline** | `orness` | 2/10 | 20.0% | 1.40 | 0 (-) | 0 / 0 | 15,926 (1,593) | 38,530 ms |
-| **Post-Optimization (Phase 7)** | `raw` | 2/10 | 20.0% | 1.00 | 0 (-) | 0 / 0 | 8,289 (829) | 34,747 ms |
-| **Post-Optimization (Phase 7)** | `orness` | **4/10** | **40.0% (+20.0 pp)** | 5.00 | **42 (88.1%)** | **0 / 10** | 91,426 (9,143) | 60,878 ms |
-
-Key real-world findings on `NIM-2 Coder 7B`:
-- **Tool-calling unlock:** Eliminating `tool(arg:type)` pseudo-call priming in the compact catalog, adding concrete `<tool_call>` examples, and accepting prose-safe standalone/multi-JSON registered tool calls increased executed tool calls from **0** to **42** (**88.1% success**, **0 malformed parse failures**).
-- **Coding tasks unlocked by ORNESS:** `js-multifile-cart` (multi-file JavaScript, 4/4 tools, 2 iter, `node test.js` pass) and `java-bugfix-range` (Java bug fix, 4/4 tools, 5 iter, `javac` + `java` pass) both flipped from **FAIL** (Raw & baseline) to **PASS** under optimized ORNESS.
-- **Review-mode token/latency savings:** Deduplicating injected repo context in `AgentMode::Review` reduced `rs-review-security` wall-clock time from `53.5s` to `33.7s` (-37%) while preserving read-only guarantees and structured findings.
-- **Honest 7B limits:** On remaining coding tasks (`py-bugfix-discount`, `py-repair-ledger`, `rs-multifile-stats`, `js-targeted-slug`, `ts-bugfix-scheduler`, `ts-repair-cache`), NIM-2 7B actively invoked tools but either introduced logic/syntax errors, over-iterated past `max_iterations`, or hit the 180s wall-clock cap on M2. `NIM-3 Coder 30B MoE` remains untested on this 16 GB host due to ~18.6 GB Q4_K_M weight size.
-
-### Target Models (Manual Pull Only)
-
-ORNESS never downloads model weights automatically. To run against live local weights, pull manually:
-
-- **NIM-2 Coder 7B** (`qwen2`, 7.6B dense, `Q4_K_M` ~4.7 GB, plain ChatML / text-structured `<tool_call>` protocol):
-  ```bash
-  ollama pull hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M
-  ```
-- **NIM-3 Coder 30B MoE** (`qwen3_moe`, 30.5B total / ~3.0B active, `Q4_K_M` ~18.6 GB, `<think>` + native `<tool_call>` template):
-  ```bash
-  ollama pull hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M
-  ```
-
-See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [SECURITY.md](SECURITY.md) for honest application-layer security boundaries (no OS-level sandboxing claimed), [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 8 release state.
-
-## CLI & TUI Usage
-
-```bash
-orness                                                        # Launch interactive Ratatui TUI on TTY (auto-falls back to line REPL when piped)
-orness --tui | --no-tui                                       # Require Ratatui TUI or force line-based streaming REPL
-orness --plan "Design retry helper"                           # Strictly read-only exploration + structured numbered plan
-orness --review [staged|working|<path>]                       # Strictly read-only code review with severity-ranked findings
-orness --repair "cargo test"                                  # Bounded detect -> patch -> verify test-driven repair loop
-orness eval list [--lang <lang>] [--category <cat>] [--json]  # List benchmark tasks and detected host language toolchains
-orness eval run [--mode raw|orness|compare] [--lang ...] [--task ...] [--seed <n>] [--output <path>] [--json]
-orness --provider llamacpp --openai-url http://127.0.0.1:8080/v1  # Connect to llama-server (or lmstudio / vllm / openai-compatible)
-orness --no-mcp                                               # Disable external MCP servers for this invocation
-orness --resume [session-id]                                  # Resume latest or specific workspace session from SQLite
-orness --agent --permission-mode <read-only|review|workspace-auto> "Task"
-orness --model nim-2-coder | nim-3-coder                      # Select verified NIM profile
-orness doctor [--json]                                        # System, config, profile, routing, agent, mcp, security, terminal, tui, git, context, instructions, memory & provider
-orness models [--inspect <name>] [--json]                     # List or inspect provider models
-orness profiles [--json]                                      # Display built-in and custom model profiles
-orness config show | paths | init                             # Manage layered TOML configuration (secrets redacted)
-```
-
-Interactive TUI & REPL slash commands: `/help`, `/agent [on|off|<prompt>]`, `/plan <goal>`, `/review [staged|working|<path>]`, `/repair <test_command>`, `/mcp [status|tools]`, `/tools`, `/permissions [read-only|review|workspace-auto|reset]`, `/diff [session|staged]`, `/undo`, `/memory [status|list|set <k> <v>|delete <k>|instructions]`, `/compact`, `/resume [id|latest]`, `/model <name>`, `/models`, `/profile`, `/context`, `/status`, `/settings`, `/clear`, and `/exit`.
-
-## License
-
-Apache License 2.0 — see [LICENSE](LICENSE).
+[Changelog](CHANGELOG.md) · [Report a security issue](SECURITY.md) · [Apache 2.0 license](LICENSE)
