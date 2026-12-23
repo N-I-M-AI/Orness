@@ -3,13 +3,16 @@ use std::sync::Arc;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures::StreamExt;
-use orness_agent::{AgentEngine, AgentEvent, AgentResult, AgentRunConfig, AgentState};
+use orness_agent::{
+    AgentEngine, AgentEvent, AgentMode, AgentResult, AgentRunConfig, AgentState, RepairConfig,
+    RepairEvent, RepairResult, ReviewScope, StructuredPlan, StructuredReview,
+};
 use orness_core::{
-    ChatMessage, CompletionMeta, InferenceProvider, ModelProfile, ModelProfileRegistry,
-    OrnessError, ProviderHealth, Role, StreamEvent,
+    ChatMessage, CompletionMeta, InferenceProvider, ModelInfo, ModelProfile, ModelProfileRegistry,
+    OrnessError, ProviderHealth, Role, RoutingDecision, StreamEvent, TaskRole,
 };
 use orness_security::{ApprovalDecision, redact_secrets};
-use orness_tools::{ToolContext, ToolLimits, ToolRegistry, WorkspacePolicy};
+use orness_tools::{ToolContext, ToolLimits, WorkspacePolicy};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -106,6 +109,22 @@ pub enum TurnStatus {
         max_iterations: u32,
         state: AgentState,
     },
+    RunningPlan {
+        iteration: u32,
+        max_iterations: u32,
+        state: AgentState,
+    },
+    RunningReview {
+        scope: String,
+        iteration: u32,
+        max_iterations: u32,
+        state: AgentState,
+    },
+    RunningRepair {
+        attempt: u32,
+        max_attempts: u32,
+        phase: String,
+    },
     AwaitingApproval {
         tool_name: String,
     },
@@ -121,6 +140,7 @@ impl TurnStatus {
 pub enum AppEvent {
     ProviderHealth {
         health: ProviderHealth,
+        installed_models: Vec<ModelInfo>,
         matched_backend_model: Option<String>,
         installed: bool,
         pull_hint: Option<String>,
@@ -140,6 +160,23 @@ pub enum AppEvent {
     AgentFinished {
         goal: String,
         result: AgentResult,
+        route: RoutingDecision,
+    },
+    PlanFinished {
+        goal: String,
+        result: AgentResult,
+        plan: StructuredPlan,
+        route: RoutingDecision,
+    },
+    ReviewFinished {
+        result: AgentResult,
+        review: StructuredReview,
+        route: RoutingDecision,
+    },
+    Repair(RepairEvent),
+    RepairFinished {
+        result: RepairResult,
+        route: RoutingDecision,
     },
     ApprovalRequested(PendingApproval),
     SlashCompleted {
@@ -168,6 +205,10 @@ impl fmt::Debug for AppEvent {
             Self::ChatFinished { .. } => f.write_str("ChatFinished"),
             Self::Agent(ev) => f.debug_tuple("Agent").field(ev).finish(),
             Self::AgentFinished { .. } => f.write_str("AgentFinished"),
+            Self::PlanFinished { .. } => f.write_str("PlanFinished"),
+            Self::ReviewFinished { .. } => f.write_str("ReviewFinished"),
+            Self::Repair(ev) => f.debug_tuple("Repair").field(ev).finish(),
+            Self::RepairFinished { .. } => f.write_str("RepairFinished"),
             Self::ApprovalRequested(p) => f.debug_tuple("ApprovalRequested").field(p).finish(),
             Self::SlashCompleted { entries, .. } => f
                 .debug_struct("SlashCompleted")
@@ -285,7 +326,7 @@ impl TuiApp {
     }
 
     fn push_startup_entries(&mut self) {
-        let tool_count = ToolRegistry::with_phase4_defaults().list().len();
+        let tool_count = self.session.tool_registry().list().len();
         let instr_label = self
             .session
             .workspace_instructions
@@ -297,15 +338,21 @@ impl TuiApp {
         } else {
             "disabled"
         };
+        let mcp_label = match &self.session.mcp_manager {
+            Some(mgr) if !mgr.statuses().is_empty() => {
+                format!("{}/{} srv", mgr.connected_count(), mgr.statuses().len())
+            }
+            _ => "off".to_string(),
+        };
         let mock_tag = if self.provider.id() == "mock" {
             " [MOCK PROVIDER]"
         } else {
             ""
         };
         let summary = format!(
-            "ORNESS v0.1.0 · Phase 5 Interactive Terminal UI{mock_tag}\n\
-             model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count}\n\
-             memory: {mem_label} · instructions: {instr_label} · type /help or press F1 for shortcuts",
+            "ORNESS v0.1.0 · Phase 6 Interactive Terminal UI{mock_tag}\n\
+             model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count} · mcp: {mcp_label}\n\
+             memory: {mem_label} · instructions: {instr_label} · /plan /review /repair /mcp · F1 help",
             self.session.backend_model,
             self.session.profile.id,
             self.session.budget.context_window,
@@ -355,19 +402,22 @@ impl TuiApp {
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
             let health = provider.health_check().await;
-            let (matched_backend_model, installed, pull_hint) = if health.reachable {
-                let models = provider.list_models().await.unwrap_or_default();
-                let matched = registry.match_installed_model(&profile, &backend_model, &models);
-                (
-                    Some(matched.backend_model),
-                    matched.installed,
-                    matched.pull_hint,
-                )
-            } else {
-                (None, false, None)
-            };
+            let (installed_models, matched_backend_model, installed, pull_hint) =
+                if health.reachable {
+                    let models = provider.list_models().await.unwrap_or_default();
+                    let matched = registry.match_installed_model(&profile, &backend_model, &models);
+                    (
+                        models,
+                        Some(matched.backend_model),
+                        matched.installed,
+                        matched.pull_hint,
+                    )
+                } else {
+                    (Vec::new(), None, false, None)
+                };
             let _ = tx.send(AppEvent::ProviderHealth {
                 health,
+                installed_models,
                 matched_backend_model,
                 installed,
                 pull_hint,
@@ -686,6 +736,15 @@ impl TuiApp {
                 SlashAction::LaunchAgentGoal(goal) => {
                     self.start_agent_turn(goal);
                 }
+                SlashAction::LaunchPlan(goal) => {
+                    self.start_plan_turn(goal);
+                }
+                SlashAction::LaunchReview { scope, focus } => {
+                    self.start_review_turn(scope, focus);
+                }
+                SlashAction::LaunchRepair { command, goal } => {
+                    self.start_repair_turn(command, goal);
+                }
                 SlashAction::Async(job) => {
                     self.spawn_async_slash(job);
                 }
@@ -840,6 +899,9 @@ impl TuiApp {
 
         let provider = Arc::clone(&self.provider);
         let session = self.session.clone();
+        let (routed_profile, routed_model, route) =
+            session.resolve_model_for_role(TaskRole::Coding, &self.registry);
+        self.session.last_route = Some(route.clone());
         let tx = self.event_tx.clone();
 
         tokio::spawn(async move {
@@ -875,12 +937,12 @@ impl TuiApp {
                 session.terminal_config.clone(),
                 Arc::clone(&session.checkpoints),
             );
-            let registry = Arc::new(ToolRegistry::with_phase4_defaults());
+            let registry = Arc::new(session.tool_registry());
             let engine = AgentEngine::new(provider, registry, tool_ctx);
 
             let run_cfg = AgentRunConfig {
-                profile: session.profile.clone(),
-                backend_model: session.backend_model.clone(),
+                profile: routed_profile,
+                backend_model: routed_model,
                 permission_mode: session.permission_mode,
                 budget: session.budget,
                 generation_overrides: session.params.clone(),
@@ -891,6 +953,7 @@ impl TuiApp {
                 project_memories: session.project_memories_block(128),
                 inject_repo_context: session.inject_repo_context,
                 auto_compact_threshold_pct: session.memory_config.auto_compact_threshold_pct,
+                mode: AgentMode::Standard,
             };
 
             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
@@ -910,7 +973,294 @@ impl TuiApp {
 
             match outcome {
                 Ok(result) => {
-                    let _ = tx.send(AppEvent::AgentFinished { goal, result });
+                    let _ = tx.send(AppEvent::AgentFinished {
+                        goal,
+                        result,
+                        route,
+                    });
+                }
+                Err(OrnessError::Cancelled) => {
+                    let _ = tx.send(AppEvent::TurnCancelled);
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Starts an asynchronous strictly read-only Planning Mode turn (`/plan`).
+    pub fn start_plan_turn(&mut self, goal: String) {
+        self.transcript.push(TranscriptEntry::UserMessage {
+            content: redact_secrets(&format!("/plan {goal}")),
+        });
+        self.active_assistant_idx = None;
+        self.status = TurnStatus::RunningPlan {
+            iteration: 1,
+            max_iterations: self.session.agent_config.max_iterations,
+            state: AgentState::Understanding,
+        };
+        self.jump_to_bottom();
+
+        let cancel = CancellationToken::new();
+        self.active_cancel = Some(cancel.clone());
+
+        let provider = Arc::clone(&self.provider);
+        let session = self.session.clone();
+        let (routed_profile, routed_model, route) =
+            session.resolve_model_for_role(TaskRole::Planning, &self.registry);
+        self.session.last_route = Some(route.clone());
+        let tx = self.event_tx.clone();
+
+        tokio::spawn(async move {
+            let policy = match WorkspacePolicy::new(&session.workspace_root) {
+                Ok(p) => Arc::new(p),
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                    return;
+                }
+            };
+            let tool_ctx =
+                ToolContext::readonly(policy, ToolLimits::from_agent_config(&session.agent_config));
+            let registry = Arc::new(session.tool_registry());
+            let engine = AgentEngine::new(provider, registry, tool_ctx);
+
+            let run_cfg = AgentRunConfig {
+                profile: routed_profile,
+                backend_model: routed_model,
+                permission_mode: orness_core::PermissionMode::ReadOnly,
+                budget: session.budget,
+                generation_overrides: session.params.clone(),
+                enable_thinking: session.enable_thinking,
+                agent: session.agent_config.clone(),
+                prior_history: session.history.clone(),
+                workspace_instructions: session.instructions_block(),
+                project_memories: session.project_memories_block(128),
+                inject_repo_context: session.inject_repo_context,
+                auto_compact_threshold_pct: session.memory_config.auto_compact_threshold_pct,
+                mode: AgentMode::Plan,
+            };
+
+            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+            let tx_events = tx.clone();
+            let event_fwd = tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    if tx_events.send(AppEvent::Agent(ev)).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let outcome = engine.run_plan(&goal, &run_cfg, cancel, Some(ev_tx)).await;
+            drop(engine);
+            let _ = event_fwd.await;
+
+            match outcome {
+                Ok((result, plan)) => {
+                    let _ = tx.send(AppEvent::PlanFinished {
+                        goal,
+                        result,
+                        plan,
+                        route,
+                    });
+                }
+                Err(OrnessError::Cancelled) => {
+                    let _ = tx.send(AppEvent::TurnCancelled);
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Starts an asynchronous strictly read-only Review Mode turn (`/review`).
+    pub fn start_review_turn(&mut self, scope: ReviewScope, focus: Option<String>) {
+        let scope_label = scope.to_string();
+        self.transcript.push(TranscriptEntry::UserMessage {
+            content: redact_secrets(&format!("/review {scope_label}")),
+        });
+        self.active_assistant_idx = None;
+        self.status = TurnStatus::RunningReview {
+            scope: scope_label,
+            iteration: 1,
+            max_iterations: self.session.agent_config.max_iterations,
+            state: AgentState::Understanding,
+        };
+        self.jump_to_bottom();
+
+        let cancel = CancellationToken::new();
+        self.active_cancel = Some(cancel.clone());
+
+        let provider = Arc::clone(&self.provider);
+        let session = self.session.clone();
+        let (routed_profile, routed_model, route) =
+            session.resolve_model_for_role(TaskRole::Review, &self.registry);
+        self.session.last_route = Some(route.clone());
+        let tx = self.event_tx.clone();
+
+        tokio::spawn(async move {
+            let policy = match WorkspacePolicy::new(&session.workspace_root) {
+                Ok(p) => Arc::new(p),
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                    return;
+                }
+            };
+            let tool_ctx =
+                ToolContext::readonly(policy, ToolLimits::from_agent_config(&session.agent_config));
+            let registry = Arc::new(session.tool_registry());
+            let engine = AgentEngine::new(provider, registry, tool_ctx);
+
+            let run_cfg = AgentRunConfig {
+                profile: routed_profile,
+                backend_model: routed_model,
+                permission_mode: orness_core::PermissionMode::ReadOnly,
+                budget: session.budget,
+                generation_overrides: session.params.clone(),
+                enable_thinking: session.enable_thinking,
+                agent: session.agent_config.clone(),
+                prior_history: session.history.clone(),
+                workspace_instructions: session.instructions_block(),
+                project_memories: session.project_memories_block(128),
+                inject_repo_context: session.inject_repo_context,
+                auto_compact_threshold_pct: session.memory_config.auto_compact_threshold_pct,
+                mode: AgentMode::Review,
+            };
+
+            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+            let tx_events = tx.clone();
+            let event_fwd = tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    if tx_events.send(AppEvent::Agent(ev)).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let outcome = engine
+                .run_review(&scope, focus.as_deref(), &run_cfg, cancel, Some(ev_tx))
+                .await;
+            drop(engine);
+            let _ = event_fwd.await;
+
+            match outcome {
+                Ok((result, review)) => {
+                    let _ = tx.send(AppEvent::ReviewFinished {
+                        result,
+                        review,
+                        route,
+                    });
+                }
+                Err(OrnessError::Cancelled) => {
+                    let _ = tx.send(AppEvent::TurnCancelled);
+                }
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                }
+            }
+        });
+    }
+
+    /// Starts an asynchronous bounded test-driven repair loop (`/repair`).
+    pub fn start_repair_turn(&mut self, command: String, goal: Option<String>) {
+        self.transcript.push(TranscriptEntry::UserMessage {
+            content: redact_secrets(&format!("/repair {command}")),
+        });
+        self.active_assistant_idx = None;
+        let max_attempts = self.session.agent_config.max_repair_attempts;
+        self.status = TurnStatus::RunningRepair {
+            attempt: 0,
+            max_attempts,
+            phase: "detect".to_string(),
+        };
+        self.jump_to_bottom();
+
+        let cancel = CancellationToken::new();
+        self.active_cancel = Some(cancel.clone());
+
+        let provider = Arc::clone(&self.provider);
+        let session = self.session.clone();
+        let (routed_profile, routed_model, route) =
+            session.resolve_model_for_role(TaskRole::Coding, &self.registry);
+        self.session.last_route = Some(route.clone());
+        let tx = self.event_tx.clone();
+
+        tokio::spawn(async move {
+            let policy = match WorkspacePolicy::new(&session.workspace_root) {
+                Ok(p) => Arc::new(p),
+                Err(err) => {
+                    let _ = tx.send(AppEvent::TurnError(err.to_string()));
+                    return;
+                }
+            };
+
+            let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<PendingApproval>();
+            let tx_approval = tx.clone();
+            let approval_fwd = tokio::spawn(async move {
+                while let Some(pending) = approval_rx.recv().await {
+                    if tx_approval
+                        .send(AppEvent::ApprovalRequested(pending))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
+            let approval_handler = Arc::new(TuiApprovalHandler::new(approval_tx));
+            let tool_ctx = ToolContext::new(
+                policy,
+                ToolLimits::from_agent_config(&session.agent_config),
+                Arc::clone(&session.permission_policy),
+                approval_handler,
+                Arc::clone(&session.redactor),
+                Arc::clone(&session.undo_history),
+                session.terminal_config.clone(),
+                Arc::clone(&session.checkpoints),
+            );
+            let registry = Arc::new(session.tool_registry());
+            let engine = AgentEngine::new(provider, registry, tool_ctx);
+
+            let run_cfg = AgentRunConfig {
+                profile: routed_profile,
+                backend_model: routed_model,
+                permission_mode: session.permission_mode,
+                budget: session.budget,
+                generation_overrides: session.params.clone(),
+                enable_thinking: session.enable_thinking,
+                agent: session.agent_config.clone(),
+                prior_history: session.history.clone(),
+                workspace_instructions: session.instructions_block(),
+                project_memories: session.project_memories_block(128),
+                inject_repo_context: session.inject_repo_context,
+                auto_compact_threshold_pct: session.memory_config.auto_compact_threshold_pct,
+                mode: AgentMode::Standard,
+            };
+
+            let mut repair_cfg = RepairConfig::new(command, max_attempts);
+            repair_cfg.goal = goal;
+
+            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<RepairEvent>();
+            let tx_events = tx.clone();
+            let event_fwd = tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    if tx_events.send(AppEvent::Repair(ev)).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let outcome = engine
+                .run_repair(&repair_cfg, &run_cfg, cancel, Some(ev_tx))
+                .await;
+            drop(engine);
+            let _ = event_fwd.await;
+            let _ = approval_fwd.await;
+
+            match outcome {
+                Ok(result) => {
+                    let _ = tx.send(AppEvent::RepairFinished { result, route });
                 }
                 Err(OrnessError::Cancelled) => {
                     let _ = tx.send(AppEvent::TurnCancelled);
@@ -927,12 +1277,14 @@ impl TuiApp {
         match event {
             AppEvent::ProviderHealth {
                 health,
+                installed_models,
                 matched_backend_model,
                 installed,
                 pull_hint,
             } => {
                 self.provider_reachable = Some(health.reachable);
                 if health.reachable {
+                    self.session.installed_models = installed_models;
                     if let Some(model) = matched_backend_model
                         && installed
                     {
@@ -1036,10 +1388,20 @@ impl TuiApp {
             AppEvent::Agent(ev) => {
                 self.handle_agent_event(ev);
             }
-            AppEvent::AgentFinished { goal, result } => {
+            AppEvent::AgentFinished {
+                goal,
+                result,
+                route,
+            } => {
+                self.session.last_route = Some(route.clone());
                 self.session.record_agent_turn(&goal, &result);
+                let route_tag = if route.used_fallback {
+                    format!(" · route={}->{}[fallback]", route.role, route.profile_id)
+                } else {
+                    String::new()
+                };
                 let telemetry = format!(
-                    "agent {} · {} iter(s) · {} tool(s) · in:{} out:{} · {}ms",
+                    "agent {} · {} iter(s) · {} tool(s) · in:{} out:{} · {}ms{route_tag}",
                     result.stop_reason,
                     result.iterations,
                     result.tool_calls.len(),
@@ -1077,6 +1439,106 @@ impl TuiApp {
                     });
                 }
 
+                self.active_cancel = None;
+                self.pending_approval = None;
+                self.status = TurnStatus::Idle;
+                self.status_banner = None;
+            }
+            AppEvent::PlanFinished {
+                goal,
+                result,
+                plan,
+                route,
+            } => {
+                self.session.last_route = Some(route.clone());
+                self.session.last_plan = Some(plan.clone());
+                self.session
+                    .record_agent_turn(&format!("/plan {goal}"), &result);
+                let telemetry = format!(
+                    "plan (read-only) · {} step(s) · {} file(s) · route={}->{} · {}ms",
+                    plan.steps.len(),
+                    plan.affected_files.len(),
+                    route.role,
+                    route.profile_id,
+                    result.total_duration_ms
+                );
+                let rendered = redact_secrets(&plan.render_markdown());
+                let thinking = result
+                    .thinking
+                    .as_deref()
+                    .map(redact_secrets)
+                    .unwrap_or_default();
+                self.finish_streaming_entry_as_incomplete();
+                self.transcript.push(TranscriptEntry::AssistantMessage {
+                    thinking,
+                    content: rendered,
+                    streaming: false,
+                    telemetry: Some(telemetry),
+                });
+                self.active_cancel = None;
+                self.pending_approval = None;
+                self.status = TurnStatus::Idle;
+                self.status_banner = None;
+            }
+            AppEvent::ReviewFinished {
+                result,
+                review,
+                route,
+            } => {
+                self.session.last_route = Some(route.clone());
+                self.session.last_review = Some(review.clone());
+                self.session
+                    .record_agent_turn(&format!("/review {}", review.scope), &result);
+                let telemetry = format!(
+                    "review (read-only) · {} finding(s) · route={}->{} · {}ms",
+                    review.findings.len(),
+                    route.role,
+                    route.profile_id,
+                    result.total_duration_ms
+                );
+                let rendered = redact_secrets(&review.render_markdown());
+                let thinking = result
+                    .thinking
+                    .as_deref()
+                    .map(redact_secrets)
+                    .unwrap_or_default();
+                self.finish_streaming_entry_as_incomplete();
+                self.transcript.push(TranscriptEntry::AssistantMessage {
+                    thinking,
+                    content: rendered,
+                    streaming: false,
+                    telemetry: Some(telemetry),
+                });
+                self.active_cancel = None;
+                self.pending_approval = None;
+                self.status = TurnStatus::Idle;
+                self.status_banner = None;
+            }
+            AppEvent::Repair(ev) => {
+                self.handle_repair_event(ev);
+            }
+            AppEvent::RepairFinished { result, route } => {
+                self.session.last_route = Some(route.clone());
+                self.finish_streaming_entry_as_incomplete();
+                let tone = match result.status {
+                    orness_agent::RepairStatus::Fixed
+                    | orness_agent::RepairStatus::AlreadyPassing => NoticeTone::Ok,
+                    orness_agent::RepairStatus::Exhausted => NoticeTone::Warn,
+                };
+                let body = format!(
+                    "status:   {}\ncommand:  {}\nattempts: {}\ntokens:   in:{} out:{} ({}ms)\nroute:    {} -> {}\nsummary:  {}",
+                    result.status,
+                    result.test_command,
+                    result.attempts.len(),
+                    result.total_prompt_tokens,
+                    result.total_completion_tokens,
+                    result.total_duration_ms,
+                    route.role,
+                    route.profile_id,
+                    redact_secrets(&result.final_diagnostics),
+                );
+                self.transcript
+                    .push(TranscriptEntry::notice(tone, "Test-Driven Repair", body));
                 self.active_cancel = None;
                 self.pending_approval = None;
                 self.status = TurnStatus::Idle;
@@ -1121,6 +1583,65 @@ impl TuiApp {
                 self.status = TurnStatus::Idle;
                 self.status_banner = None;
             }
+        }
+    }
+
+    fn handle_repair_event(&mut self, ev: RepairEvent) {
+        match ev {
+            RepairEvent::CheckStarted { phase, command } => {
+                if let TurnStatus::RunningRepair {
+                    attempt,
+                    max_attempts,
+                    ..
+                } = self.status
+                {
+                    self.status = TurnStatus::RunningRepair {
+                        attempt,
+                        max_attempts,
+                        phase: phase.clone(),
+                    };
+                }
+                self.transcript.push(TranscriptEntry::ToolActivity {
+                    badge: format!("repair:{phase}"),
+                    ok: None,
+                    summary: format!("$ {}", redact_secrets(&command)),
+                });
+            }
+            RepairEvent::CheckCompleted {
+                phase,
+                passed,
+                summary,
+                duration_ms,
+                ..
+            } => {
+                self.transcript.push(TranscriptEntry::ToolActivity {
+                    badge: format!("repair:{phase}"),
+                    ok: Some(passed),
+                    summary: format!("{summary} · {duration_ms}ms"),
+                });
+            }
+            RepairEvent::AttemptStarted {
+                attempt,
+                max_attempts,
+                diagnostics_preview,
+            } => {
+                self.status = TurnStatus::RunningRepair {
+                    attempt,
+                    max_attempts,
+                    phase: "patch".to_string(),
+                };
+                self.transcript.push(TranscriptEntry::ContextNotice {
+                    summary: format!(
+                        "repair attempt {attempt}/{max_attempts}: {}",
+                        redact_secrets(&diagnostics_preview)
+                    ),
+                    warning: false,
+                });
+            }
+            RepairEvent::Agent(agent_ev) => {
+                self.handle_agent_event(agent_ev);
+            }
+            RepairEvent::Finished { .. } => {}
         }
     }
 

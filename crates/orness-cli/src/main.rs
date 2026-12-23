@@ -14,10 +14,13 @@ use cli::{Cli, Command, ConfigCommand};
 use diagnostics_cmd::{
     run_config_init, run_config_paths, run_config_show, run_doctor, run_models, run_profiles,
 };
+use orness_agent::ReviewScope;
 use orness_core::{ConfigLoadOptions, ModelProfileRegistry, OrnessConfig, PermissionMode, Result};
+use orness_mcp::McpManager;
 use orness_providers::build_provider;
 use session::{ChatSession, SessionConfig};
 use theme::Theme;
+use tokio_util::sync::CancellationToken;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -48,6 +51,15 @@ async fn run() -> Result<()> {
     }
     if let Some(ollama_url) = &args.ollama_url {
         loaded.config.provider.ollama_url = ollama_url.clone();
+    }
+    if let Some(openai_url) = &args.openai_url {
+        loaded.config.provider.openai_url = Some(openai_url.clone());
+    }
+    if let Some(api_key) = &args.api_key {
+        loaded.config.provider.api_key = Some(api_key.clone());
+    }
+    if args.no_mcp {
+        loaded.config.mcp.enabled = false;
     }
     if let Some(model) = &args.model {
         loaded.config.general.default_model = model.clone();
@@ -194,6 +206,22 @@ async fn run() -> Result<()> {
         None
     };
 
+    let ws_policy_arc = orness_security::WorkspacePolicy::new(&workspace_root)
+        .ok()
+        .map(std::sync::Arc::new);
+    let mcp_manager = if loaded.config.mcp.enabled && !loaded.config.mcp.servers.is_empty() {
+        Some(std::sync::Arc::new(
+            McpManager::connect_all(
+                &loaded.config.mcp,
+                ws_policy_arc.as_ref(),
+                CancellationToken::new(),
+            )
+            .await,
+        ))
+    } else {
+        None
+    };
+
     let mut session = ChatSession::new(SessionConfig {
         session_id: args.session.clone(),
         profile,
@@ -212,7 +240,13 @@ async fn run() -> Result<()> {
         show_thinking: loaded.config.general.show_thinking,
         enable_thinking,
         stream: loaded.config.general.stream,
-    });
+    })
+    .with_phase6_context(
+        loaded.config.routing.clone(),
+        installed,
+        loaded.config.mcp.clone(),
+        mcp_manager.clone(),
+    );
 
     if let Some(selector) = &args.resume {
         let store_arc = session.require_memory_store()?;
@@ -258,26 +292,51 @@ async fn run() -> Result<()> {
         }
     }
 
-    if let Some(prompt) = &args.prompt {
-        repl::execute_single_prompt(provider, &mut session, prompt, theme).await
+    let run_result = if let Some(repair_cmd) = &args.repair {
+        repl::execute_single_repair(
+            provider,
+            &registry,
+            &mut session,
+            repair_cmd,
+            args.prompt.as_deref(),
+            theme,
+        )
+        .await
+    } else if args.plan {
+        let goal = args
+            .prompt
+            .as_deref()
+            .unwrap_or("Inspect this workspace and propose a structured implementation plan.");
+        repl::execute_single_plan(provider, &registry, &mut session, goal, theme).await
+    } else if args.review {
+        let scope = ReviewScope::parse_arg(args.prompt.as_deref());
+        repl::execute_single_review(provider, &registry, &mut session, &scope, None, theme).await
+    } else if let Some(prompt) = &args.prompt {
+        repl::execute_single_prompt(provider, &registry, &mut session, prompt, theme).await
     } else {
         let readiness = orness_tui::detect_tui_readiness(args.no_color);
         if args.tui && !readiness.interactive_tty() {
-            return Err(orness_core::OrnessError::InvalidArgument(
+            Err(orness_core::OrnessError::InvalidArgument(
                 "--tui requires an interactive TTY terminal; omit --tui or pass --no-tui for the line-based REPL"
                     .to_string(),
-            ));
-        }
-        let launch_tui = loaded.config.tui.enabled && readiness.interactive_tty();
-        if launch_tui {
-            let options = orness_tui::TuiOptions {
-                theme: orness_tui::TuiTheme::detect(args.no_color),
-                show_drawer: loaded.config.tui.show_drawer,
-                tick_rate_ms: loaded.config.tui.tick_rate_ms,
-            };
-            orness_tui::run_tui(provider, &registry, &mut session, options).await
+            ))
         } else {
-            repl::run_interactive(provider, &registry, &mut session, &cwd, theme).await
+            let launch_tui = loaded.config.tui.enabled && readiness.interactive_tty();
+            if launch_tui {
+                let options = orness_tui::TuiOptions {
+                    theme: orness_tui::TuiTheme::detect(args.no_color),
+                    show_drawer: loaded.config.tui.show_drawer,
+                    tick_rate_ms: loaded.config.tui.tick_rate_ms,
+                };
+                orness_tui::run_tui(provider, &registry, &mut session, options).await
+            } else {
+                repl::run_interactive(provider, &registry, &mut session, &cwd, theme).await
+            }
         }
+    };
+
+    if let Some(mgr) = &mcp_manager {
+        mgr.shutdown_all().await;
     }
+    run_result
 }

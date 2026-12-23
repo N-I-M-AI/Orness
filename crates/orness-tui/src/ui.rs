@@ -81,10 +81,12 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let meter_bar = build_context_bar(pct, 8);
     let meter_style = theme.context_meter_style(pct);
 
-    let mode_badge = if app.session.agent_mode {
-        Span::styled(" AGENT ", theme.badge_primary())
-    } else {
-        Span::styled(" CHAT ", theme.badge_ok())
+    let mode_badge = match &app.status {
+        TurnStatus::RunningPlan { .. } => Span::styled(" PLAN ", theme.badge_primary()),
+        TurnStatus::RunningReview { .. } => Span::styled(" REVIEW ", theme.badge_warn()),
+        TurnStatus::RunningRepair { .. } => Span::styled(" REPAIR ", theme.badge_warn()),
+        _ if app.session.agent_mode => Span::styled(" AGENT ", theme.badge_primary()),
+        _ => Span::styled(" CHAT ", theme.badge_ok()),
     };
 
     let perm_style = match app.session.permission_mode {
@@ -115,6 +117,40 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
                 app.spinner_char()
             ),
             theme.accent(),
+        ),
+        TurnStatus::RunningPlan {
+            iteration,
+            max_iterations,
+            state,
+        } => Span::styled(
+            format!(
+                " {} plan {iteration}/{max_iterations} ({state})",
+                app.spinner_char()
+            ),
+            theme.accent(),
+        ),
+        TurnStatus::RunningReview {
+            scope,
+            iteration,
+            max_iterations,
+            state,
+        } => Span::styled(
+            format!(
+                " {} review({scope}) {iteration}/{max_iterations} ({state})",
+                app.spinner_char()
+            ),
+            theme.warn(),
+        ),
+        TurnStatus::RunningRepair {
+            attempt,
+            max_attempts,
+            phase,
+        } => Span::styled(
+            format!(
+                " {} repair {attempt}/{max_attempts} ({phase})",
+                app.spinner_char()
+            ),
+            theme.warn(),
         ),
         TurnStatus::AwaitingApproval { tool_name } => {
             Span::styled(format!(" ? approval: {tool_name}"), theme.warn())
@@ -150,7 +186,27 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         "off"
     };
 
-    let line2 = Line::from(vec![
+    let route_badge = app
+        .session
+        .last_route
+        .as_ref()
+        .filter(|r| app.session.routing.has_custom_routes() || r.used_fallback)
+        .map(|r| {
+            format!(
+                "{}->{}{}",
+                r.role,
+                r.profile_id,
+                if r.used_fallback { "[fb]" } else { "" }
+            )
+        });
+    let mcp_badge = app
+        .session
+        .mcp_manager
+        .as_ref()
+        .filter(|m| !m.statuses().is_empty())
+        .map(|m| format!("{}/{}", m.connected_count(), m.statuses().len()));
+
+    let mut line2_spans = vec![
         Span::styled(" branch:", theme.muted()),
         Span::styled(app.git_branch.clone(), theme.accent_soft()),
         Span::styled(" · ws:", theme.muted()),
@@ -161,7 +217,16 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
         Span::styled(mem_label, theme.text()),
         Span::styled(" · think:", theme.muted()),
         Span::styled(think_label, theme.muted()),
-    ]);
+    ];
+    if let Some(rb) = route_badge {
+        line2_spans.push(Span::styled(" · route:", theme.muted()));
+        line2_spans.push(Span::styled(rb, theme.accent_soft()));
+    }
+    if let Some(mb) = mcp_badge {
+        line2_spans.push(Span::styled(" · mcp:", theme.muted()));
+        line2_spans.push(Span::styled(mb, theme.text()));
+    }
+    let line2 = Line::from(line2_spans);
 
     if area.height >= 4 {
         let block = Block::default()
@@ -458,6 +523,32 @@ fn build_context_drawer_lines(app: &TuiApp) -> Vec<Line<'static>> {
         )),
         Line::from(Span::styled(format!("  ORNESS.md: {instr}"), theme.muted())),
         Line::from(Span::styled(format!("  SQLite:    {mem}"), theme.muted())),
+        Line::raw(""),
+        Line::from(Span::styled("Model Routing & MCP", theme.accent_soft())),
+        Line::from(Span::styled(
+            format!(
+                "  route: {}",
+                app.session
+                    .routing
+                    .format_summary(&app.session.backend_model)
+            ),
+            theme.muted(),
+        )),
+        Line::from(Span::styled(
+            match &app.session.mcp_manager {
+                Some(m) => format!(
+                    "  MCP:   {}/{} connected ({} tool(s))",
+                    m.connected_count(),
+                    m.statuses().len(),
+                    m.discovered_tools().len()
+                ),
+                None => format!(
+                    "  MCP:   disabled ({} configured)",
+                    app.session.mcp_config.servers.len()
+                ),
+            },
+            theme.muted(),
+        )),
     ]
 }
 

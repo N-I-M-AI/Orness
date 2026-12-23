@@ -3,24 +3,27 @@ use std::path::Path;
 use std::sync::Arc;
 
 use futures::StreamExt;
+use orness_agent::{RepairConfig, ReviewScope};
 use orness_core::{
     ChatMessage, CompletionMeta, InferenceProvider, ModelProfileRegistry, OrnessError,
     PermissionMode, Result, StreamEvent, ToolAccess,
 };
 use orness_git::{GitClient, GitDiffRequest};
-use orness_tools::{ToolRegistry, WorkspacePolicy};
+use orness_security::redact_secrets;
+use orness_tools::WorkspacePolicy;
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-use crate::agent_runner::run_agent_turn;
+use crate::agent_runner::{run_agent_turn, run_plan_turn, run_repair_turn, run_review_turn};
 use crate::approval::TerminalApprovalHandler;
 use crate::diagnostics_cmd::{run_models, run_profiles};
 use crate::session::ChatSession;
 use crate::theme::{Theme, detect_git_branch, wordmark};
 
-/// Runs a single prompt turn (streaming chat or Phase 3 agent loop) with Ctrl-C cancel.
+/// Runs a single prompt turn (streaming chat or bounded agent loop) with Ctrl-C cancel.
 pub async fn execute_single_prompt(
     provider: Arc<dyn InferenceProvider>,
+    registry: &ModelProfileRegistry,
     session: &mut ChatSession,
     prompt: &str,
     theme: Theme,
@@ -35,7 +38,16 @@ pub async fn execute_single_prompt(
 
     let approval_handler = Arc::new(TerminalApprovalHandler::from_stdin(theme));
     let result = if session.agent_mode {
-        run_agent_turn(provider, session, prompt, approval_handler, cancel, theme).await
+        run_agent_turn(
+            provider,
+            registry,
+            session,
+            prompt,
+            approval_handler,
+            cancel,
+            theme,
+        )
+        .await
     } else {
         run_turn(provider, session, prompt, cancel, theme).await
     };
@@ -43,7 +55,81 @@ pub async fn execute_single_prompt(
     result
 }
 
-/// Runs the interactive terminal REPL (chat + Phase 4 context/memory/editing agent mode).
+/// Runs a single-shot Planning Mode turn (`--plan`) with Ctrl-C cancellation.
+pub async fn execute_single_plan(
+    provider: Arc<dyn InferenceProvider>,
+    registry: &ModelProfileRegistry,
+    session: &mut ChatSession,
+    goal: &str,
+    theme: Theme,
+) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let signal_cancel = cancel.clone();
+    let sig_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal_cancel.cancel();
+        }
+    });
+    let res = run_plan_turn(provider, registry, session, goal, cancel, theme).await;
+    sig_task.abort();
+    res
+}
+
+/// Runs a single-shot Review Mode turn (`--review`) with Ctrl-C cancellation.
+pub async fn execute_single_review(
+    provider: Arc<dyn InferenceProvider>,
+    registry: &ModelProfileRegistry,
+    session: &mut ChatSession,
+    scope: &ReviewScope,
+    focus: Option<&str>,
+    theme: Theme,
+) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let signal_cancel = cancel.clone();
+    let sig_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal_cancel.cancel();
+        }
+    });
+    let res = run_review_turn(provider, registry, session, scope, focus, cancel, theme).await;
+    sig_task.abort();
+    res
+}
+
+/// Runs a single-shot Test-Driven Repair loop (`--repair <cmd>`) with Ctrl-C cancellation.
+pub async fn execute_single_repair(
+    provider: Arc<dyn InferenceProvider>,
+    registry: &ModelProfileRegistry,
+    session: &mut ChatSession,
+    command: &str,
+    goal: Option<&str>,
+    theme: Theme,
+) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let signal_cancel = cancel.clone();
+    let sig_task = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal_cancel.cancel();
+        }
+    });
+    let approval_handler = Arc::new(TerminalApprovalHandler::from_stdin(theme));
+    let mut repair_cfg = RepairConfig::new(command, session.agent_config.max_repair_attempts);
+    repair_cfg.goal = goal.map(ToString::to_string);
+    let res = run_repair_turn(
+        provider,
+        registry,
+        session,
+        &repair_cfg,
+        approval_handler,
+        cancel,
+        theme,
+    )
+    .await;
+    sig_task.abort();
+    res
+}
+
+/// Runs the interactive terminal REPL (chat + Phase 6 planning/review/repair/MCP/agent mode).
 pub async fn run_interactive(
     provider: Arc<dyn InferenceProvider>,
     registry: &ModelProfileRegistry,
@@ -51,12 +137,12 @@ pub async fn run_interactive(
     cwd: &Path,
     theme: Theme,
 ) -> Result<()> {
-    let tool_count = ToolRegistry::with_phase4_defaults().list().len();
+    let tool_count = session.tool_registry().list().len();
     println!("{}", wordmark(theme));
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 5 (Line REPL · Ratatui TUI available on interactive TTY)"),
+        theme.muted("v0.1.0 · Phase 6 (Line REPL · Ratatui TUI available on interactive TTY)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -221,6 +307,7 @@ pub async fn run_interactive(
         let cancel = CancellationToken::new();
         let turn_cancel = cancel.clone();
         let turn_provider = Arc::clone(&provider);
+        let turn_registry = registry.clone();
         let turn_approval = Arc::new(TerminalApprovalHandler::from_channel(
             Arc::clone(&shared_line_rx),
             theme,
@@ -232,6 +319,7 @@ pub async fn run_interactive(
             let res = if turn_session.agent_mode {
                 run_agent_turn(
                     turn_provider,
+                    &turn_registry,
                     &mut turn_session,
                     &prompt,
                     turn_approval,
@@ -434,10 +522,22 @@ async fn handle_slash_command(
             return Ok(true);
         }
         "/help" => {
-            println!("{}", theme.violet("ORNESS Commands (Phase 1–5)"));
+            println!("{}", theme.violet("ORNESS Commands (Phase 1–6)"));
             println!("  /help                           Show this command list");
             println!("  /agent [on|off|<prompt>]        Toggle or invoke bounded agent mode");
-            println!("  /tools                          List Phase 4 tools with access classes");
+            println!(
+                "  /plan <goal>                    Read-only exploration & numbered step plan"
+            );
+            println!("  /review [staged|working|<path>] Read-only structured code review findings");
+            println!(
+                "  /repair <test_command>          Bounded detect -> patch -> verify repair loop"
+            );
+            println!(
+                "  /mcp [status|tools]             Inspect MCP server status & discovered tools"
+            );
+            println!(
+                "  /tools                          List built-in & MCP tools with access classes"
+            );
             println!("  /permissions [mode|reset]       View or switch permission mode");
             println!("  /diff [session|staged]          Show session edit diffs or Git diff");
             println!("  /undo                           Revert the most recent in-session edit");
@@ -448,20 +548,17 @@ async fn handle_slash_command(
             println!("  /models                         List models installed on the provider");
             println!("  /profile                        Show active model profile details");
             println!("  /context                        Show context window allocation and usage");
-            println!("  /status                         Show session statistics, agent & provider");
             println!(
-                "  /settings                       Show generation, agent, terminal & memory settings"
+                "  /status                         Show session, routing, MCP, agent & provider"
+            );
+            println!(
+                "  /settings                       Show generation, routing, agent, MCP & memory settings"
             );
             println!("  /clear                          Clear conversation history");
             println!("  /exit                           Quit ORNESS");
-            println!();
-            println!(
-                "{}",
-                theme.muted("Roadmap commands (/plan, /review scheduled for Phase 6).")
-            );
         }
         "/tools" => {
-            let tool_reg = ToolRegistry::with_phase4_defaults();
+            let tool_reg = session.tool_registry();
             let mode = session.permission_mode;
             println!(
                 "{}",
@@ -472,6 +569,7 @@ async fn handle_slash_command(
             );
             for tool in tool_reg.list() {
                 let access = tool.access();
+                let is_mcp = tool.name().starts_with("mcp:");
                 let status = match (access, mode) {
                     (ToolAccess::ReadOnly, _) => theme.ok("allowed"),
                     (_, PermissionMode::ReadOnly) => {
@@ -482,10 +580,16 @@ async fn handle_slash_command(
                         }
                     }
                     (_, PermissionMode::Review) => theme.warn("approval"),
-                    (_, PermissionMode::WorkspaceAuto) => theme.ok("auto*"),
+                    (_, PermissionMode::WorkspaceAuto) => {
+                        if is_mcp {
+                            theme.warn("approval*")
+                        } else {
+                            theme.ok("auto*")
+                        }
+                    }
                 };
                 println!(
-                    "  {:<16} [{:<9}] {:<10} {}",
+                    "  {:<24} [{:<9}] {:<10} {}",
                     theme.text(tool.name()),
                     access,
                     status,
@@ -495,7 +599,7 @@ async fn handle_slash_command(
             if mode == PermissionMode::WorkspaceAuto {
                 println!(
                     "{}",
-                    theme.muted("  * destructive actions still require explicit approval")
+                    theme.muted("  * destructive actions and approval-gated MCP tools still require explicit approval")
                 );
             }
         }
@@ -648,6 +752,7 @@ async fn handle_slash_command(
                     let cancel = CancellationToken::new();
                     let turn_cancel = cancel.clone();
                     let turn_provider = Arc::clone(&provider);
+                    let turn_registry = registry.clone();
                     let turn_approval =
                         Arc::new(TerminalApprovalHandler::from_channel(shared_line_rx, theme));
                     let mut turn_session = session.clone();
@@ -655,6 +760,7 @@ async fn handle_slash_command(
                     let mut task = tokio::spawn(async move {
                         let res = run_agent_turn(
                             turn_provider,
+                            &turn_registry,
                             &mut turn_session,
                             &goal,
                             turn_approval,
@@ -768,17 +874,42 @@ async fn handle_slash_command(
                 "  model:      {} (profile: {})",
                 session.backend_model, session.profile.id
             );
+            println!(
+                "  routing:    {}",
+                match &session.last_route {
+                    Some(r) => format!(
+                        "{} -> {} (profile: {}{})",
+                        r.role,
+                        r.backend_model,
+                        r.profile_id,
+                        if r.used_fallback { ", fallback" } else { "" }
+                    ),
+                    None => session.routing.format_summary(&session.backend_model),
+                }
+            );
             println!("  mode:       {}", session.permission_mode);
             println!("  session_id: {}", session.session_id);
             println!(
                 "  agent_mode: {} ({} tools · undo={})",
                 if session.agent_mode { "on" } else { "off" },
-                ToolRegistry::with_phase4_defaults().list().len(),
+                session.tool_registry().list().len(),
                 session
                     .undo_history
                     .lock()
                     .map(|h| h.records().len())
                     .unwrap_or(0)
+            );
+            println!(
+                "  mcp:        {}",
+                match &session.mcp_manager {
+                    Some(mgr) => format!(
+                        "{} connected / {} configured ({} tool(s))",
+                        mgr.connected_count(),
+                        mgr.statuses().len(),
+                        mgr.discovered_tools().len()
+                    ),
+                    None => format!("inactive ({} configured)", session.mcp_config.servers.len()),
+                }
             );
             println!(
                 "  memory:     {}",
@@ -855,6 +986,24 @@ async fn handle_slash_command(
                 session.terminal_config.max_output_bytes
             );
             println!();
+            println!("{}", theme.violet("Model Routing"));
+            println!(
+                "  {}",
+                session.routing.format_summary(&session.backend_model)
+            );
+            println!();
+            println!("{}", theme.violet("MCP Client"));
+            println!("  enabled:         {}", session.mcp_config.enabled);
+            println!("  servers:         {}", session.mcp_config.servers.len());
+            println!(
+                "  default_timeout: {}s",
+                session.mcp_config.default_timeout_secs
+            );
+            println!(
+                "  max_output:      {} bytes",
+                session.mcp_config.max_output_bytes
+            );
+            println!();
             println!("{}", theme.violet("Context & Memory Parameters"));
             println!("  repo_context:    {}", session.inject_repo_context);
             println!("  memory_enabled:  {}", session.memory_store.is_some());
@@ -867,13 +1016,59 @@ async fn handle_slash_command(
                 session.memory_config.auto_compact_threshold_pct
             );
         }
-        "/plan" | "/review" | "/stop" => {
-            println!(
-                "{}",
-                theme.muted(&format!(
-                    "{cmd} is scheduled for Phase 6 (Planning & review modes)."
-                ))
-            );
+        "/plan" => {
+            let rest = input.strip_prefix("/plan").unwrap_or("").trim();
+            if rest.is_empty() {
+                if let Some(plan) = &session.last_plan {
+                    println!("{}", redact_secrets(&plan.render_markdown()));
+                } else {
+                    println!("{}", theme.warn("Usage: /plan <goal>"));
+                }
+            } else {
+                let cancel = CancellationToken::new();
+                if let Err(err) =
+                    run_plan_turn(provider, registry, session, rest, cancel, theme).await
+                {
+                    eprintln!("{} {err}", theme.err("[error]"));
+                }
+            }
+        }
+        "/review" => {
+            let rest = input.strip_prefix("/review").unwrap_or("").trim();
+            let scope = ReviewScope::parse_arg((!rest.is_empty()).then_some(rest));
+            let cancel = CancellationToken::new();
+            if let Err(err) =
+                run_review_turn(provider, registry, session, &scope, None, cancel, theme).await
+            {
+                eprintln!("{} {err}", theme.err("[error]"));
+            }
+        }
+        "/repair" => {
+            let rest = input.strip_prefix("/repair").unwrap_or("").trim();
+            if rest.is_empty() {
+                println!("{}", theme.warn("Usage: /repair <test_command>"));
+            } else {
+                let cancel = CancellationToken::new();
+                let approval =
+                    Arc::new(TerminalApprovalHandler::from_channel(shared_line_rx, theme));
+                let repair_cfg = RepairConfig::new(rest, session.agent_config.max_repair_attempts);
+                if let Err(err) = run_repair_turn(
+                    provider,
+                    registry,
+                    session,
+                    &repair_cfg,
+                    approval,
+                    cancel,
+                    theme,
+                )
+                .await
+                {
+                    eprintln!("{} {err}", theme.err("[error]"));
+                }
+            }
+        }
+        "/mcp" => {
+            handle_mcp_command(arg, session, theme);
         }
         "/memory" => {
             handle_memory_command(input, session, theme);
@@ -1144,5 +1339,96 @@ fn print_colored_diff(diff: &str, theme: Theme) {
             theme.muted(line)
         };
         println!("{styled}");
+    }
+}
+
+fn handle_mcp_command(arg: Option<&str>, session: &ChatSession, theme: Theme) {
+    let sub = arg.unwrap_or("status").trim().to_ascii_lowercase();
+    let Some(mgr) = &session.mcp_manager else {
+        println!("{}", theme.violet("MCP Servers"));
+        if session.mcp_config.servers.is_empty() {
+            println!(
+                "  {}",
+                theme
+                    .muted("No MCP servers configured. Add `[mcp.servers.<name>]` in config.toml.")
+            );
+        } else {
+            println!(
+                "  {}",
+                theme.muted(&format!(
+                    "MCP client disabled (--no-mcp or mcp.enabled = false) · {} server(s) configured.",
+                    session.mcp_config.servers.len()
+                ))
+            );
+        }
+        return;
+    };
+
+    match sub.as_str() {
+        "" | "status" => {
+            let statuses = mgr.statuses();
+            println!(
+                "{}",
+                theme.violet(&format!(
+                    "MCP Servers ({} connected / {} total)",
+                    mgr.connected_count(),
+                    statuses.len()
+                ))
+            );
+            if statuses.is_empty() {
+                println!("  {}", theme.muted("No MCP servers configured."));
+            }
+            for st in statuses {
+                let badge = if !st.enabled {
+                    theme.muted("[disabled ]")
+                } else if st.connected {
+                    theme.ok("[connected]")
+                } else {
+                    theme.err("[failed   ]")
+                };
+                println!(
+                    "  {:<16} {badge} tools={:<3} approval={}",
+                    theme.text(&st.name),
+                    st.tool_count,
+                    if st.require_approval {
+                        "required"
+                    } else {
+                        "auto-ok"
+                    }
+                );
+                if let Some(err) = &st.error {
+                    println!("    {}", theme.err(&redact_secrets(err)));
+                }
+            }
+            println!(
+                "  {}",
+                theme.muted(
+                    "trust: application-layer approval gating & secret redaction (no OS-level sandboxing)"
+                )
+            );
+        }
+        "tools" => {
+            let tools = mgr.discovered_tools();
+            println!(
+                "{}",
+                theme.violet(&format!("Discovered MCP Tools ({})", tools.len()))
+            );
+            if tools.is_empty() {
+                println!("  {}", theme.muted("No external MCP tools discovered."));
+            }
+            for t in tools {
+                println!(
+                    "  {:<28} {}",
+                    theme.text(&t.namespaced_name),
+                    t.spec.description
+                );
+            }
+        }
+        other => println!(
+            "{}",
+            theme.warn(&format!(
+                "Unknown /mcp subcommand '{other}'. Use: /mcp [status|tools]"
+            ))
+        ),
     }
 }

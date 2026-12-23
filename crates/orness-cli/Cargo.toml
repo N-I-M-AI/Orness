@@ -23,6 +23,7 @@ orness-agent = { path = "../orness-agent" }
 orness-context = { path = "../orness-context" }
 orness-core = { path = "../orness-core" }
 orness-git = { path = "../orness-git" }
+orness-mcp = { path = "../orness-mcp" }
 orness-memory = { path = "../orness-memory" }
 orness-providers = { path = "../orness-providers" }
 orness-security = { path = "../orness-security" }

@@ -1,20 +1,22 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use orness_agent::AgentResult;
+use orness_agent::{AgentResult, StructuredPlan, StructuredReview};
 use orness_context::{CompactionConfig, CompactionResult, compact_conversation};
 use orness_core::{
     AgentConfig, ChatMessage, ChatRequest, CompletionMeta, ContextBudget, FinishReason,
-    GenerationParams, InferenceTiming, MemoryConfig, ModelProfile, OrnessError, PermissionMode,
-    Result, Role, TerminalConfig, TokenUsage,
+    GenerationParams, InferenceTiming, McpConfig, MemoryConfig, ModelInfo, ModelProfile,
+    ModelProfileRegistry, OrnessError, PermissionMode, Result, Role, RoutingConfig,
+    RoutingDecision, TaskRole, TerminalConfig, TokenUsage,
 };
 use orness_git::GitCheckpoint;
+use orness_mcp::McpManager;
 use orness_memory::{
     LoadedSession, MemoryStore, SessionRecord, WorkspaceInstructions, format_instructions_block,
     generate_session_id, store::now_unix_secs,
 };
 use orness_security::{PermissionPolicy, SecretRedactor};
-use orness_tools::UndoHistory;
+use orness_tools::{ToolRegistry, UndoHistory};
 use tracing::warn;
 
 /// Stateful conversation session shared across the CLI REPL, single-shot runner, and Ratatui TUI.
@@ -47,6 +49,13 @@ pub struct ChatSession {
     pub cumulative_prompt_tokens: u64,
     pub cumulative_completion_tokens: u64,
     pub turn_count: u32,
+    pub routing: RoutingConfig,
+    pub installed_models: Vec<ModelInfo>,
+    pub last_route: Option<RoutingDecision>,
+    pub mcp_config: McpConfig,
+    pub mcp_manager: Option<Arc<McpManager>>,
+    pub last_plan: Option<StructuredPlan>,
+    pub last_review: Option<StructuredReview>,
 }
 
 /// Parameters used to initialize a [`ChatSession`].
@@ -110,7 +119,68 @@ impl ChatSession {
             cumulative_prompt_tokens: 0,
             cumulative_completion_tokens: 0,
             turn_count: 0,
+            routing: RoutingConfig::default(),
+            installed_models: Vec::new(),
+            last_route: None,
+            mcp_config: McpConfig::default(),
+            mcp_manager: None,
+            last_plan: None,
+            last_review: None,
         }
+    }
+
+    /// Configures deterministic model routing, provider catalog, and MCP manager on this session.
+    pub fn with_phase6_context(
+        mut self,
+        routing: RoutingConfig,
+        installed_models: Vec<ModelInfo>,
+        mcp_config: McpConfig,
+        mcp_manager: Option<Arc<McpManager>>,
+    ) -> Self {
+        self.routing = routing;
+        self.installed_models = installed_models;
+        self.mcp_config = mcp_config;
+        self.mcp_manager = mcp_manager;
+        self
+    }
+
+    /// Builds a [`ToolRegistry`] containing all 15 built-in tools plus any discovered MCP tools.
+    pub fn tool_registry(&self) -> ToolRegistry {
+        ToolRegistry::with_phase4_and_mcp(self.mcp_manager.clone())
+    }
+
+    /// Deterministically resolves `(ModelProfile, backend_model, RoutingDecision)` for `role`.
+    ///
+    /// When no custom `[routing]` rules are configured, preserves the active session model and
+    /// profile directly.
+    pub fn resolve_model_for_role(
+        &self,
+        role: TaskRole,
+        registry: &ModelProfileRegistry,
+    ) -> (ModelProfile, String, RoutingDecision) {
+        if !self.routing.has_custom_routes() {
+            let decision = RoutingDecision {
+                role,
+                requested_model: self.backend_model.clone(),
+                profile_id: self.profile.id.clone(),
+                backend_model: self.backend_model.clone(),
+                installed: true,
+                used_fallback: false,
+                reason: "active session model (no custom [routing] configured)".to_string(),
+            };
+            return (self.profile.clone(), self.backend_model.clone(), decision);
+        }
+
+        let catalog =
+            (!self.installed_models.is_empty()).then_some(self.installed_models.as_slice());
+        let decision = self
+            .routing
+            .resolve(role, &self.backend_model, catalog, registry);
+        let profile = registry
+            .get(&decision.profile_id)
+            .cloned()
+            .unwrap_or_else(|| registry.resolve(&decision.backend_model).clone());
+        (profile, decision.backend_model.clone(), decision)
     }
 
     /// Updates the session permission mode and underlying [`PermissionPolicy`].

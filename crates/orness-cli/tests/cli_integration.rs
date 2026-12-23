@@ -944,8 +944,8 @@ fn cli_phase5_doctor_tui_check_and_non_tty_fallback() -> Result<(), Box<dyn std:
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8(out.stdout)?;
-    assert!(stdout.contains("Phase 5"));
-    assert!(stdout.contains("ORNESS Commands (Phase 1–5)"));
+    assert!(stdout.contains("Line REPL"));
+    assert!(stdout.contains("ORNESS Commands"));
 
     // 3. Explicit `--no-tui` works identically for line-based REPL.
     let mut no_tui = Command::new(orness_bin())
