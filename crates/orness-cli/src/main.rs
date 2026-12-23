@@ -81,6 +81,12 @@ async fn run() -> Result<()> {
     if args.hide_thinking {
         loaded.config.general.show_thinking = false;
     }
+    if args.no_memory {
+        loaded.config.memory.enabled = false;
+    }
+    if let Some(db_path) = &args.memory_db {
+        loaded.config.memory.db_path = Some(db_path.clone());
+    }
 
     loaded.config.validate()?;
     logging::init_logging(&loaded.config.logging, args.verbose, args.log_json)?;
@@ -89,6 +95,7 @@ async fn run() -> Result<()> {
     registry.apply_overrides(&loaded.config.profiles)?;
 
     let theme = Theme::detect(args.no_color);
+    let workspace_root = args.workspace.clone().unwrap_or_else(|| cwd.clone());
 
     if let Some(cmd) = &args.command {
         return match cmd {
@@ -99,6 +106,7 @@ async fn run() -> Result<()> {
                     &registry,
                     provider,
                     &loaded.config.general.default_model,
+                    &workspace_root,
                     *json,
                     theme,
                 )
@@ -137,9 +145,52 @@ async fn run() -> Result<()> {
         None
     };
 
-    let workspace_root = args.workspace.clone().unwrap_or_else(|| cwd.clone());
+    let workspace_instructions = orness_security::WorkspacePolicy::new(&workspace_root)
+        .ok()
+        .and_then(|policy| {
+            match orness_memory::load_workspace_instructions(
+                &policy,
+                loaded.config.memory.instructions_max_tokens,
+            ) {
+                Ok(found) => found,
+                Err(err) => {
+                    eprintln!("{} ORNESS.md skipped: {err}", theme.warn("[warn]"));
+                    None
+                }
+            }
+        });
+
+    let memory_store = if loaded.config.memory.enabled {
+        let db_path = loaded
+            .config
+            .memory
+            .db_path
+            .clone()
+            .unwrap_or_else(orness_memory::default_memory_db_path);
+        match orness_memory::MemoryStore::open(&db_path) {
+            Ok(store) => Some(std::sync::Arc::new(std::sync::Mutex::new(store))),
+            Err(err) => {
+                if args.resume.is_some() || args.session.is_some() {
+                    return Err(err);
+                }
+                eprintln!(
+                    "{} SQLite memory disabled for this run: {err}",
+                    theme.warn("[warn]")
+                );
+                None
+            }
+        }
+    } else {
+        if args.resume.is_some() {
+            return Err(orness_core::OrnessError::InvalidArgument(
+                "--resume cannot be used with --no-memory (or memory.enabled = false)".to_string(),
+            ));
+        }
+        None
+    };
 
     let mut session = ChatSession::new(SessionConfig {
+        session_id: args.session.clone(),
         profile,
         backend_model: matched.backend_model,
         permission_mode: loaded.config.general.permission_mode,
@@ -147,12 +198,60 @@ async fn run() -> Result<()> {
         generation_overrides: loaded.config.generation,
         agent_config: loaded.config.agent,
         terminal_config: loaded.config.terminal,
+        memory_config: loaded.config.memory,
+        memory_store,
+        workspace_instructions,
+        inject_repo_context: !args.no_repo_context,
         agent_mode: args.agent,
         workspace_root,
         show_thinking: loaded.config.general.show_thinking,
         enable_thinking,
         stream: loaded.config.general.stream,
     });
+
+    if let Some(selector) = &args.resume {
+        let store_arc = session.require_memory_store()?;
+        let loaded_sess = store_arc
+            .lock()
+            .map_err(|_| {
+                orness_core::OrnessError::Memory("memory store lock poisoned".to_string())
+            })?
+            .resolve_session(selector, Some(&session.workspace_root))?;
+        let Some(found) = loaded_sess else {
+            return Err(orness_core::OrnessError::Memory(format!(
+                "no saved session found matching '{selector}' for workspace {}",
+                session.workspace_root.display()
+            )));
+        };
+        let restored_turns = found.record.turn_count;
+        let restored_msgs = found.messages.len();
+        session.restore_session(found);
+        eprintln!(
+            "{}",
+            theme.muted(&format!(
+                "[session] resumed {} ({restored_turns} turn(s), {restored_msgs} message(s))",
+                session.session_id
+            ))
+        );
+    } else if let Some(explicit_id) = &args.session {
+        let existing = session
+            .memory_store
+            .as_ref()
+            .and_then(|store_arc| store_arc.lock().ok())
+            .and_then(|guard| guard.load_session(explicit_id).ok().flatten());
+        if let Some(found) = existing {
+            let restored_turns = found.record.turn_count;
+            let restored_msgs = found.messages.len();
+            session.restore_session(found);
+            eprintln!(
+                "{}",
+                theme.muted(&format!(
+                    "[session] attached {} ({restored_turns} turn(s), {restored_msgs} message(s))",
+                    session.session_id
+                ))
+            );
+        }
+    }
 
     if let Some(prompt) = &args.prompt {
         repl::execute_single_prompt(provider, &mut session, prompt, theme).await

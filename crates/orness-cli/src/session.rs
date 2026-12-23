@@ -2,17 +2,27 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use orness_agent::AgentResult;
+use orness_context::{CompactionConfig, CompactionResult, compact_conversation};
 use orness_core::{
     AgentConfig, ChatMessage, ChatRequest, CompletionMeta, ContextBudget, FinishReason,
-    GenerationParams, InferenceTiming, ModelProfile, PermissionMode, TerminalConfig, TokenUsage,
+    GenerationParams, InferenceTiming, MemoryConfig, ModelProfile, OrnessError, PermissionMode,
+    Result, Role, TerminalConfig, TokenUsage,
 };
 use orness_git::GitCheckpoint;
+use orness_memory::{
+    LoadedSession, MemoryStore, SessionRecord, WorkspaceInstructions, format_instructions_block,
+    generate_session_id, store::now_unix_secs,
+};
 use orness_security::{PermissionPolicy, SecretRedactor};
 use orness_tools::UndoHistory;
+use tracing::warn;
 
-/// Stateful conversation session for streaming chat, Phase 3 agent turns, undo/checkpoints, and context accounting.
+/// Stateful conversation session for streaming chat, Phase 4 agent turns, SQLite memory,
+/// `ORNESS.md` instructions, context compaction, undo/checkpoints, and context accounting.
 #[derive(Debug, Clone)]
 pub struct ChatSession {
+    pub session_id: String,
+    pub session_created_at: i64,
     pub profile: ModelProfile,
     pub backend_model: String,
     pub permission_mode: PermissionMode,
@@ -21,6 +31,10 @@ pub struct ChatSession {
     pub checkpoints: Arc<Mutex<Vec<GitCheckpoint>>>,
     pub redactor: Arc<SecretRedactor>,
     pub terminal_config: TerminalConfig,
+    pub memory_config: MemoryConfig,
+    pub memory_store: Option<Arc<Mutex<MemoryStore>>>,
+    pub workspace_instructions: Option<WorkspaceInstructions>,
+    pub inject_repo_context: bool,
     pub params: GenerationParams,
     pub budget: ContextBudget,
     pub agent_config: AgentConfig,
@@ -39,6 +53,7 @@ pub struct ChatSession {
 /// Parameters used to initialize a [`ChatSession`].
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
+    pub session_id: Option<String>,
     pub profile: ModelProfile,
     pub backend_model: String,
     pub permission_mode: PermissionMode,
@@ -46,6 +61,10 @@ pub struct SessionConfig {
     pub generation_overrides: GenerationParams,
     pub agent_config: AgentConfig,
     pub terminal_config: TerminalConfig,
+    pub memory_config: MemoryConfig,
+    pub memory_store: Option<Arc<Mutex<MemoryStore>>>,
+    pub workspace_instructions: Option<WorkspaceInstructions>,
+    pub inject_repo_context: bool,
     pub agent_mode: bool,
     pub workspace_root: PathBuf,
     pub show_thinking: bool,
@@ -65,6 +84,8 @@ impl ChatSession {
             params.max_tokens = Some(cfg.context_budget.response_reserve_tokens);
         }
         Self {
+            session_id: cfg.session_id.unwrap_or_else(generate_session_id),
+            session_created_at: now_unix_secs(),
             profile: cfg.profile,
             backend_model: cfg.backend_model,
             permission_mode: cfg.permission_mode,
@@ -73,6 +94,10 @@ impl ChatSession {
             checkpoints: Arc::new(Mutex::new(Vec::new())),
             redactor: Arc::new(SecretRedactor::new()),
             terminal_config: cfg.terminal_config,
+            memory_config: cfg.memory_config,
+            memory_store: cfg.memory_store,
+            workspace_instructions: cfg.workspace_instructions,
+            inject_repo_context: cfg.inject_repo_context,
             params,
             budget: cfg.context_budget,
             agent_config: cfg.agent_config,
@@ -95,10 +120,40 @@ impl ChatSession {
         self.permission_policy.set_mode(mode);
     }
 
+    /// Formats loaded `ORNESS.md` workspace instructions if present.
+    pub fn instructions_block(&self) -> Option<String> {
+        self.workspace_instructions
+            .as_ref()
+            .map(format_instructions_block)
+    }
+
+    /// Reads bounded, redacted workspace project memories from SQLite when enabled.
+    pub fn project_memories_block(&self, max_tokens: u32) -> Option<String> {
+        let store_arc = self.memory_store.as_ref()?;
+        let guard = store_arc.lock().ok()?;
+        guard
+            .format_memories_for_prompt(&self.workspace_root, max_tokens)
+            .ok()
+            .flatten()
+    }
+
+    fn effective_chat_system_prompt(&self) -> String {
+        let mut system = self.profile.default_system_prompt.clone();
+        if let Some(instr) = self.instructions_block() {
+            system.push_str("\n\n");
+            system.push_str(&instr);
+        }
+        if let Some(mem) = self.project_memories_block(128) {
+            system.push_str("\n\n");
+            system.push_str(&mem);
+        }
+        system
+    }
+
     /// Assembles a [`ChatRequest`] constrained to `budget.input_budget()`, trimming oldest history
     /// messages if needed. Returns the request and the number of trimmed older messages.
     pub fn build_request(&self, user_input: &str) -> (ChatRequest, usize) {
-        let system_msg = ChatMessage::system(&self.profile.default_system_prompt);
+        let system_msg = ChatMessage::system(self.effective_chat_system_prompt());
         let user_msg = ChatMessage::user(user_input);
         let input_budget = self.budget.input_budget();
 
@@ -137,7 +192,7 @@ impl ChatSession {
         (request, trimmed)
     }
 
-    /// Appends a completed turn to history and updates cumulative token statistics.
+    /// Appends a completed turn to history, updates cumulative telemetry, and persists to SQLite.
     pub fn record_turn(
         &mut self,
         user_msg: ChatMessage,
@@ -157,9 +212,10 @@ impl ChatSession {
         }
         self.turn_count = self.turn_count.saturating_add(1);
         self.last_meta = Some(meta);
+        self.persist_session();
     }
 
-    /// Records a completed agent turn into session history and cumulative telemetry counters.
+    /// Records a completed agent turn into session history, cumulative telemetry, and SQLite.
     pub fn record_agent_turn(&mut self, prompt: &str, result: &AgentResult) {
         let mut assistant = ChatMessage::assistant(result.final_answer.clone());
         assistant.thinking = result.thinking.clone();
@@ -186,16 +242,102 @@ impl ChatSession {
                 eval_duration_ms: None,
             },
         });
+        self.persist_session();
+    }
+
+    /// Persists the current session metadata and secret-redacted messages to SQLite when enabled.
+    pub fn persist_session(&self) {
+        let Some(store_arc) = &self.memory_store else {
+            return;
+        };
+        let title = self
+            .history
+            .iter()
+            .find(|m| m.role == Role::User && !m.content.starts_with("[Compacted context summary"))
+            .map(|m| m.content.lines().next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "ORNESS session".to_string());
+
+        let record = SessionRecord {
+            id: self.session_id.clone(),
+            workspace_root: self.workspace_root.display().to_string(),
+            model: self.backend_model.clone(),
+            profile_id: self.profile.id.clone(),
+            permission_mode: self.permission_mode,
+            title,
+            turn_count: self.turn_count,
+            prompt_tokens: self.cumulative_prompt_tokens,
+            completion_tokens: self.cumulative_completion_tokens,
+            created_at: self.session_created_at,
+            updated_at: now_unix_secs(),
+        };
+
+        if let Ok(mut guard) = store_arc.lock()
+            && let Err(err) = guard.save_session(&record, &self.history)
+        {
+            warn!(session_id = %self.session_id, error = %err, "failed to persist session to SQLite");
+        }
+    }
+
+    /// Restores a previously persisted session from SQLite into active REPL/CLI state.
+    pub fn restore_session(&mut self, loaded: LoadedSession) {
+        self.session_id = loaded.record.id;
+        self.session_created_at = loaded.record.created_at;
+        self.history = loaded.messages;
+        self.turn_count = loaded.record.turn_count;
+        self.cumulative_prompt_tokens = loaded.record.prompt_tokens;
+        self.cumulative_completion_tokens = loaded.record.completion_tokens;
+    }
+
+    /// Manually compacts conversation history (preserving recent turns and summarizing older turns)
+    /// and synchronizes the compacted history back to SQLite.
+    pub fn compact_history(&mut self) -> Result<CompactionResult> {
+        if self.history.len() <= 2 {
+            let tokens: u32 = self
+                .history
+                .iter()
+                .map(ChatMessage::estimated_tokens)
+                .fold(0, u32::saturating_add);
+            return Ok(CompactionResult {
+                messages: self.history.clone(),
+                compacted_messages: 0,
+                tokens_before: tokens,
+                tokens_after: tokens,
+                summary_injected: false,
+                goal_idx: 0,
+            });
+        }
+
+        let mut combined = Vec::with_capacity(self.history.len() + 1);
+        combined.push(ChatMessage::system(self.effective_chat_system_prompt()));
+        combined.extend(self.history.iter().cloned());
+
+        let keep_recent = if self.history.len() <= 4 { 2 } else { 4 };
+        let cfg = CompactionConfig {
+            keep_recent_messages: keep_recent,
+            max_summary_tokens: 256,
+        };
+        let compacted = compact_conversation(&combined, &self.budget, 0, &cfg)?;
+        if compacted.compacted_messages > 0 {
+            let new_history: Vec<ChatMessage> =
+                compacted.messages.iter().skip(1).cloned().collect();
+            self.history = new_history;
+            self.persist_session();
+        }
+        Ok(compacted)
     }
 
     /// Clears conversation history while keeping model, undo stack, and parameter settings.
     pub fn clear_history(&mut self) {
         self.history.clear();
+        if self.turn_count > 0 {
+            self.persist_session();
+        }
     }
 
     /// Returns `(estimated_used_tokens, context_window, utilization_pct)`.
     pub fn estimated_context_usage(&self) -> (u32, u32, f32) {
-        let mut used = ChatMessage::system(&self.profile.default_system_prompt).estimated_tokens();
+        let mut used = ChatMessage::system(self.effective_chat_system_prompt()).estimated_tokens();
         for msg in &self.history {
             used = used.saturating_add(msg.estimated_tokens());
         }
@@ -218,6 +360,16 @@ impl ChatSession {
         self.profile = profile;
         self.backend_model = backend_model;
     }
+
+    /// Ensures the memory store is active and returns an error if disabled.
+    pub fn require_memory_store(&self) -> Result<Arc<Mutex<MemoryStore>>> {
+        self.memory_store.clone().ok_or_else(|| {
+            OrnessError::Memory(
+                "local SQLite memory is disabled (--no-memory or memory.enabled = false)"
+                    .to_string(),
+            )
+        })
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +382,7 @@ mod tests {
         let registry = ModelProfileRegistry::with_builtins();
         let nim2 = registry.resolve("nim-2-coder").clone();
         let mut session = ChatSession::new(SessionConfig {
+            session_id: None,
             profile: nim2.clone(),
             backend_model: nim2.default_ollama_tag.clone(),
             permission_mode: PermissionMode::Review,
@@ -237,6 +390,10 @@ mod tests {
             generation_overrides: GenerationParams::default(),
             agent_config: AgentConfig::default(),
             terminal_config: TerminalConfig::default(),
+            memory_config: MemoryConfig::default(),
+            memory_store: None,
+            workspace_instructions: None,
+            inject_repo_context: true,
             agent_mode: false,
             workspace_root: PathBuf::from("."),
             show_thinking: true,
