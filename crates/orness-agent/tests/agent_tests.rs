@@ -254,6 +254,34 @@ fn loop_guard_normalizes_keys_and_detects_ping_pong_cycles() {
         ping_pong.check_action("read_file", &json!({"path": "b"})),
         RepeatCheck::TripLoop { .. }
     ));
+
+    // Phase 7 optimization: workspace mutations reset observation/re-test counters so
+    // edit -> test -> edit -> test cycles are permitted, while repeated identical writes still trip.
+    let mut edit_verify = LoopGuard::new(2);
+    assert_eq!(
+        edit_verify.check_action("run_command", &json!({"command": "cargo test"})),
+        RepeatCheck::Allow
+    );
+    assert_eq!(
+        edit_verify.check_action(
+            "edit_file",
+            &json!({"path": "a.rs", "old_text": "1", "new_text": "2"})
+        ),
+        RepeatCheck::Allow
+    );
+    edit_verify.record_workspace_mutation();
+    assert_eq!(
+        edit_verify.check_action("run_command", &json!({"command": "cargo test"})),
+        RepeatCheck::Allow
+    );
+    // Repeated identical write still triggers WarnAndRecover even after mutation reset.
+    assert!(matches!(
+        edit_verify.check_action(
+            "edit_file",
+            &json!({"path": "a.rs", "old_text": "1", "new_text": "2"})
+        ),
+        RepeatCheck::WarnAndRecover { .. }
+    ));
 }
 
 #[tokio::test]

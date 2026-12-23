@@ -36,7 +36,7 @@ pub fn build_agent_system_prompt_for_mode(
             "- Inspect relevant files with `read_file` or `search_code` before answering."
         }
         PermissionMode::Review | PermissionMode::WorkspaceAuto => {
-            "- Workflow: read files with `read_file` before editing, apply fixes with `edit_file` (exact `old_text`/`new_text`) or `write_file`, and verify with `run_command` when a test command is given."
+            "- Workflow: read files with `read_file` before editing, apply minimal fixes with `edit_file` or `write_file`, and run verification with `run_command` when a test command is given. Once verification exits 0, immediately stop calling tools and return a concise summary."
         }
     };
     let protocol_block = match profile.tool_call_protocol {

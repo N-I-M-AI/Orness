@@ -318,7 +318,7 @@ pub(crate) async fn execute_repair_loop(
              ```\n{current_diag}\n```\n\
              First call `read_file` on the failing source file using <tool_call>{{\"name\":\"read_file\",\"arguments\":{{\"path\":\"...\"}}}}</tool_call>, \
              then apply the minimal targeted fix using `edit_file` or `write_file` wrapped in <tool_call>...</tool_call>. \
-             ORNESS will re-run the verification command automatically after your final summary.",
+             Do NOT call `run_command` to run the test yourself — as soon as your edit succeeds, reply with a concise summary so ORNESS can re-run verification automatically.",
             redact_secrets(cmd),
         );
 
@@ -342,10 +342,21 @@ pub(crate) async fn execute_repair_loop(
             .await;
         let _ = fwd_task.await;
 
-        let agent_outcome = agent_res?;
-        total_prompt_tokens = total_prompt_tokens.saturating_add(agent_outcome.total_prompt_tokens);
-        total_completion_tokens =
-            total_completion_tokens.saturating_add(agent_outcome.total_completion_tokens);
+        let (agent_iterations, agent_tool_calls) = match agent_res {
+            Ok(agent_outcome) => {
+                total_prompt_tokens =
+                    total_prompt_tokens.saturating_add(agent_outcome.total_prompt_tokens);
+                total_completion_tokens =
+                    total_completion_tokens.saturating_add(agent_outcome.total_completion_tokens);
+                (agent_outcome.iterations, agent_outcome.tool_calls.len())
+            }
+            Err(OrnessError::AgentLimitExceeded { .. } | OrnessError::AgentLoopDetected { .. }) => {
+                // Still run Phase 3 verification: the agent may have already written a working
+                // patch before hitting max_iterations or loop detection.
+                (attempt_cfg.agent.max_iterations, 0)
+            }
+            Err(err) => return Err(err),
+        };
 
         // Phase 3: Re-verify by executing the test command again.
         let verify_phase = format!("verify-{attempt}");
@@ -396,8 +407,8 @@ pub(crate) async fn execute_repair_loop(
         attempts.push(RepairAttemptRecord {
             attempt,
             diagnostics: current_diag.clone(),
-            agent_iterations: agent_outcome.iterations,
-            agent_tool_calls: agent_outcome.tool_calls.len(),
+            agent_iterations,
+            agent_tool_calls,
             verification_passed: verify_out.success,
             verification_exit_code: verify_out.exit_code,
             verification_summary: verify_summary,

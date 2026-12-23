@@ -1211,6 +1211,16 @@ impl AgentEngine {
 
                         match exec_res {
                             Ok(output) => {
+                                if matches!(
+                                    output.tool_name.as_str(),
+                                    "edit_file"
+                                        | "write_file"
+                                        | "delete_file"
+                                        | "git_commit"
+                                        | "git_checkpoint"
+                                ) {
+                                    loop_guard.record_workspace_mutation();
+                                }
                                 if let Some(unified_diff) = output
                                     .data
                                     .get("unified_diff")
