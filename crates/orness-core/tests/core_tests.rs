@@ -3,9 +3,9 @@ use std::path::Path;
 
 use futures::stream;
 use orness_core::{
-    ConfigLoadOptions, ContextBudget, FinishReason, GenerationParams, InferenceTiming, MemoryFit,
-    ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig, PermissionMode, Role,
-    StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, collect_stream, estimate_tokens,
+    AgentConfig, ConfigLoadOptions, ContextBudget, FinishReason, GenerationParams, InferenceTiming,
+    MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig, PermissionMode,
+    Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, collect_stream, estimate_tokens,
 };
 use serde_json::json;
 
@@ -218,5 +218,66 @@ async fn collect_stream_assembles_thinking_content_tool_calls_and_tps()
             .tokens_per_second(response.meta.usage.completion_tokens),
         Some(25.0)
     );
+    Ok(())
+}
+
+#[test]
+fn agent_config_defaults_merge_and_validation() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = OrnessConfig::default();
+    assert_eq!(cfg.agent, AgentConfig::default());
+    assert_eq!(cfg.agent.max_iterations, 8);
+    assert_eq!(cfg.agent.max_tool_calls_per_turn, 4);
+    assert_eq!(cfg.agent.step_timeout_secs, 120);
+    assert_eq!(cfg.agent.total_timeout_secs, 300);
+    assert_eq!(cfg.agent.tool_timeout_secs, 15);
+    assert_eq!(cfg.agent.max_malformed_retries, 2);
+    assert_eq!(cfg.agent.max_repeated_actions, 2);
+    assert_eq!(cfg.agent.max_tool_output_bytes, 6_144);
+    assert_eq!(cfg.agent.max_total_tokens, 24_576);
+
+    let mut merged = OrnessConfig::default();
+    merged.merge_toml_str(
+        r#"
+[agent]
+max_iterations = 5
+tool_timeout_secs = 10
+max_tool_output_bytes = 2048
+"#,
+        Path::new("agent.toml"),
+    )?;
+    merged.validate()?;
+    assert_eq!(merged.agent.max_iterations, 5);
+    assert_eq!(merged.agent.tool_timeout_secs, 10);
+    assert_eq!(merged.agent.max_tool_output_bytes, 2048);
+    assert_eq!(merged.agent.step_timeout_secs, 120);
+
+    let mut bad_iter = OrnessConfig::default();
+    bad_iter.agent.max_iterations = 0;
+    assert!(bad_iter.validate().is_err());
+
+    let mut bad_calls = OrnessConfig::default();
+    bad_calls.agent.max_tool_calls_per_turn = 0;
+    assert!(bad_calls.validate().is_err());
+
+    let mut bad_step_to = OrnessConfig::default();
+    bad_step_to.agent.step_timeout_secs = 0;
+    assert!(bad_step_to.validate().is_err());
+
+    let mut bad_total_to = OrnessConfig::default();
+    bad_total_to.agent.total_timeout_secs = 0;
+    assert!(bad_total_to.validate().is_err());
+
+    let mut bad_tool_to = OrnessConfig::default();
+    bad_tool_to.agent.tool_timeout_secs = 0;
+    assert!(bad_tool_to.validate().is_err());
+
+    let mut bad_bytes = OrnessConfig::default();
+    bad_bytes.agent.max_tool_output_bytes = 64;
+    assert!(bad_bytes.validate().is_err());
+
+    let mut bad_tokens = OrnessConfig::default();
+    bad_tokens.agent.max_total_tokens = 100;
+    assert!(bad_tokens.validate().is_err());
+
     Ok(())
 }

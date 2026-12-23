@@ -22,6 +22,8 @@ pub struct OrnessConfig {
     #[serde(default)]
     pub generation: GenerationParams,
     #[serde(default)]
+    pub agent: AgentConfig,
+    #[serde(default)]
     pub logging: LoggingConfig,
     #[serde(default)]
     pub profiles: BTreeMap<String, ModelProfileOverride>,
@@ -71,6 +73,78 @@ impl Default for ProviderConfig {
     }
 }
 
+/// Bounded execution settings for the Phase 2 agent engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentConfig {
+    pub max_iterations: u32,
+    pub max_tool_calls_per_turn: u32,
+    pub step_timeout_secs: u64,
+    pub total_timeout_secs: u64,
+    pub tool_timeout_secs: u64,
+    pub max_malformed_retries: u32,
+    pub max_repeated_actions: u32,
+    pub max_tool_output_bytes: usize,
+    pub max_total_tokens: u32,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: 8,
+            max_tool_calls_per_turn: 4,
+            step_timeout_secs: 120,
+            total_timeout_secs: 300,
+            tool_timeout_secs: 15,
+            max_malformed_retries: 2,
+            max_repeated_actions: 2,
+            max_tool_output_bytes: 6_144,
+            max_total_tokens: 24_576,
+        }
+    }
+}
+
+impl AgentConfig {
+    /// Validates agent execution bounds.
+    pub fn validate(&self) -> Result<()> {
+        if self.max_iterations < 1 {
+            return Err(OrnessError::Config(
+                "agent.max_iterations must be at least 1".to_string(),
+            ));
+        }
+        if self.max_tool_calls_per_turn < 1 {
+            return Err(OrnessError::Config(
+                "agent.max_tool_calls_per_turn must be at least 1".to_string(),
+            ));
+        }
+        if self.step_timeout_secs < 1 {
+            return Err(OrnessError::Config(
+                "agent.step_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.total_timeout_secs < 1 {
+            return Err(OrnessError::Config(
+                "agent.total_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.tool_timeout_secs < 1 {
+            return Err(OrnessError::Config(
+                "agent.tool_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.max_tool_output_bytes < 256 {
+            return Err(OrnessError::Config(
+                "agent.max_tool_output_bytes must be at least 256".to_string(),
+            ));
+        }
+        if self.max_total_tokens < 512 {
+            return Err(OrnessError::Config(
+                "agent.max_total_tokens must be at least 512".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Structured logging settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggingConfig {
@@ -117,6 +191,8 @@ struct OrnessConfigLayer {
     #[serde(default)]
     generation: Option<GenerationParams>,
     #[serde(default)]
+    agent: Option<AgentConfigLayer>,
+    #[serde(default)]
     logging: Option<LoggingConfigLayer>,
     #[serde(default)]
     profiles: BTreeMap<String, ModelProfileOverride>,
@@ -150,6 +226,19 @@ struct ContextBudgetLayer {
     tool_results_tokens: Option<u32>,
     history_tokens: Option<u32>,
     response_reserve_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AgentConfigLayer {
+    max_iterations: Option<u32>,
+    max_tool_calls_per_turn: Option<u32>,
+    step_timeout_secs: Option<u64>,
+    total_timeout_secs: Option<u64>,
+    tool_timeout_secs: Option<u64>,
+    max_malformed_retries: Option<u32>,
+    max_repeated_actions: Option<u32>,
+    max_tool_output_bytes: Option<usize>,
+    max_total_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -314,6 +403,35 @@ impl OrnessConfig {
         if let Some(gen_layer) = layer.generation {
             self.generation = self.generation.merge_overrides(&gen_layer);
         }
+        if let Some(a) = layer.agent {
+            if let Some(v) = a.max_iterations {
+                self.agent.max_iterations = v;
+            }
+            if let Some(v) = a.max_tool_calls_per_turn {
+                self.agent.max_tool_calls_per_turn = v;
+            }
+            if let Some(v) = a.step_timeout_secs {
+                self.agent.step_timeout_secs = v;
+            }
+            if let Some(v) = a.total_timeout_secs {
+                self.agent.total_timeout_secs = v;
+            }
+            if let Some(v) = a.tool_timeout_secs {
+                self.agent.tool_timeout_secs = v;
+            }
+            if let Some(v) = a.max_malformed_retries {
+                self.agent.max_malformed_retries = v;
+            }
+            if let Some(v) = a.max_repeated_actions {
+                self.agent.max_repeated_actions = v;
+            }
+            if let Some(v) = a.max_tool_output_bytes {
+                self.agent.max_tool_output_bytes = v;
+            }
+            if let Some(v) = a.max_total_tokens {
+                self.agent.max_total_tokens = v;
+            }
+        }
         if let Some(l) = layer.logging {
             if let Some(v) = l.level {
                 self.logging.level = v;
@@ -365,6 +483,14 @@ impl OrnessConfig {
         {
             self.logging.level = v;
         }
+        if let Ok(v) = env::var("ORNESS_MAX_ITERATIONS")
+            && !v.trim().is_empty()
+        {
+            let parsed = v.parse::<u32>().map_err(|e| {
+                OrnessError::Config(format!("invalid ORNESS_MAX_ITERATIONS '{v}': {e}"))
+            })?;
+            self.agent.max_iterations = parsed;
+        }
         Ok(())
     }
 
@@ -404,6 +530,7 @@ impl OrnessConfig {
         }
         self.context.validate()?;
         self.generation.validate()?;
+        self.agent.validate()?;
         let level_lc = self.logging.level.trim().to_ascii_lowercase();
         let valid_level = matches!(
             level_lc.as_str(),
@@ -426,7 +553,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 1)
+        r#"# ORNESS configuration (Phase 2)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -458,6 +585,17 @@ response_reserve_tokens = 896
 # temperature = 0.2
 # top_p = 0.95
 # max_tokens = 896
+
+[agent]
+max_iterations = 8
+max_tool_calls_per_turn = 4
+step_timeout_secs = 120
+total_timeout_secs = 300
+tool_timeout_secs = 15
+max_malformed_retries = 2
+max_repeated_actions = 2
+max_tool_output_bytes = 6144
+max_total_tokens = 24576
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off

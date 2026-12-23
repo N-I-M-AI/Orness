@@ -21,10 +21,10 @@ pub fn build_provider(config: &OrnessConfig) -> Result<Arc<dyn InferenceProvider
         "mock" => Ok(Arc::new(MockProvider::new())),
         other @ ("llamacpp" | "llama.cpp" | "lmstudio" | "vllm" | "openai-compatible"
         | "openai") => Err(OrnessError::Config(format!(
-            "provider '{other}' is planned for Phase 6; Phase 1 supports 'ollama' and 'mock'"
+            "provider '{other}' is planned for Phase 6; supported: 'ollama', 'mock'"
         ))),
         other => Err(OrnessError::Config(format!(
-            "unknown provider '{other}' (supported in Phase 1: 'ollama', 'mock')"
+            "unknown provider '{other}' (supported: 'ollama', 'mock')"
         ))),
     }
 }

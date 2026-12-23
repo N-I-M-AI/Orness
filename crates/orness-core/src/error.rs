@@ -50,6 +50,24 @@ pub enum OrnessError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("tool '{name}' is not registered")]
+    ToolNotFound { name: String },
+
+    #[error("invalid arguments for tool '{tool}': {message}")]
+    ToolValidation { tool: String, message: String },
+
+    #[error("tool '{tool}' failed: {message}")]
+    ToolExecution { tool: String, message: String },
+
+    #[error("workspace boundary violation for {path}: {reason}")]
+    WorkspaceBoundary { path: PathBuf, reason: String },
+
+    #[error("agent execution limit exceeded: {reason}")]
+    AgentLimitExceeded { reason: String },
+
+    #[error("agent loop detected: repeated action '{action}' {count} times")]
+    AgentLoopDetected { action: String, count: u32 },
+
     #[error("I/O error at {path}: {source}")]
     Io {
         path: PathBuf,

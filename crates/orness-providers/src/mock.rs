@@ -149,9 +149,9 @@ impl MockProvider {
             .map(|m| m.estimated_tokens())
             .fold(0_u32, u32::saturating_add);
         let reply = format!(
-            "[MOCK] Deterministic Phase 1 response for model '{}'. Received: \"{}\". \
-             Phase 1 supports streaming inference, model profiles, configuration, and diagnostics; \
-             agent tool execution arrives in Phase 2.",
+            "[MOCK] Deterministic Phase 2 response for model '{}'. Received: \"{}\". \
+             Phase 2 supports streaming inference, model profiles, configuration, diagnostics, \
+             and read-only agent workspace inspection; file editing and shell execution arrive in Phase 3.",
             request.model, last_user
         );
         let completion_tokens = estimate_tokens(&reply);
@@ -192,7 +192,7 @@ impl InferenceProvider for MockProvider {
             provider_name: self.display_name().to_string(),
             endpoint: self.endpoint().to_string(),
             reachable: true,
-            version: Some("mock-phase1".to_string()),
+            version: Some("mock-phase2".to_string()),
             latency_ms: Some(0),
             model_count: Some(self.models.len()),
             error: None,
