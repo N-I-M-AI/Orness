@@ -7,6 +7,7 @@ pub mod state;
 pub use engine::{AgentEngine, AgentRunConfig};
 pub use guards::{
     LoopGuard, RepeatCheck, canonical_action_signature, canonical_json, trim_messages_to_budget,
+    trim_messages_with_goal,
 };
 pub use parser::{ParsedToolCall, ParsedTurn, parse_model_response};
 pub use prompt::{

@@ -238,10 +238,10 @@ impl WorkspacePolicy {
     /// broken or resolve outside the workspace or to sensitive targets.
     pub fn is_safe_walk_entry(&self, path: &Path) -> Option<PathBuf> {
         let meta = std::fs::symlink_metadata(path).ok()?;
-        let canonical_parent = path
-            .parent()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .unwrap_or_else(|| self.root.clone());
+        let canonical_parent = std::fs::canonicalize(path.parent()?).ok()?;
+        if !canonical_parent.starts_with(&self.root) {
+            return None;
+        }
         let file_name = path.file_name()?;
         let normalized_path = canonical_parent.join(file_name);
 

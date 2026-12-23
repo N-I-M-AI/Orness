@@ -113,27 +113,25 @@ pub fn canonical_json(value: &Value) -> String {
 
 /// Trims conversation messages to fit within `budget.input_budget()`.
 ///
-/// Preserves the leading system prompt and the first user goal message, keeping the newest suffix
-/// of intermediate messages while avoiding orphaned `Role::Tool` messages.
-pub fn trim_messages_to_budget(
+/// Preserves the leading system prompt and the active goal at `goal_idx`. Keeps the newest suffix
+/// of messages after `goal_idx` first (current-run observations/assistant turns, avoiding orphaned
+/// `Role::Tool` messages), and fills any remaining budget with the newest suffix of prior history
+/// in `messages[1..goal_idx]`. Returns `(trimmed_messages, dropped_count, new_goal_idx)`.
+pub fn trim_messages_with_goal(
     messages: &[ChatMessage],
     budget: &ContextBudget,
-) -> Result<(Vec<ChatMessage>, usize)> {
+    goal_idx: usize,
+) -> Result<(Vec<ChatMessage>, usize, usize)> {
     let limit = budget.input_budget();
     if messages.is_empty() {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), 0, 0));
     }
 
     let system_idx = 0_usize;
-    let goal_idx = messages
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, m)| m.role == Role::User)
-        .map(|(idx, _)| idx);
+    let active_goal = (goal_idx > 0 && goal_idx < messages.len()).then_some(goal_idx);
 
     let mut base_tokens = messages[system_idx].estimated_tokens();
-    if let Some(g) = goal_idx {
+    if let Some(g) = active_goal {
         base_tokens = base_tokens.saturating_add(messages[g].estimated_tokens());
     }
 
@@ -145,44 +143,86 @@ pub fn trim_messages_to_budget(
     }
 
     let mut remaining = limit.saturating_sub(base_tokens);
-    let mut kept_indices = Vec::new();
-    let tail_start = goal_idx.map_or(1, |g| g + 1);
+    let mut kept_tail = Vec::new();
+    let tail_start = active_goal.map_or(1, |g| g + 1);
 
     for idx in (tail_start..messages.len()).rev() {
         let cost = messages[idx].estimated_tokens();
         if cost <= remaining {
             remaining = remaining.saturating_sub(cost);
-            kept_indices.push(idx);
+            kept_tail.push(idx);
         } else {
             break;
         }
     }
-    kept_indices.reverse();
+    kept_tail.reverse();
 
     // Avoid starting the retained suffix with an orphaned Role::Tool message whose preceding
     // assistant tool_call was trimmed.
-    while let Some(&first_idx) = kept_indices.first() {
+    while let Some(&first_idx) = kept_tail.first() {
         if messages[first_idx].role == Role::Tool {
             let has_prev_assistant = first_idx > 0
                 && messages[first_idx - 1].role == Role::Assistant
-                && kept_indices.contains(&(first_idx - 1));
+                && kept_tail.contains(&(first_idx - 1));
             if !has_prev_assistant {
-                kept_indices.remove(0);
+                remaining = remaining.saturating_add(messages[first_idx].estimated_tokens());
+                kept_tail.remove(0);
                 continue;
             }
         }
         break;
     }
 
-    let mut out = Vec::with_capacity(kept_indices.len() + 2);
-    out.push(messages[system_idx].clone());
-    if let Some(g) = goal_idx {
-        out.push(messages[g].clone());
+    let mut kept_prior = Vec::new();
+    if let Some(g) = active_goal {
+        for idx in (1..g).rev() {
+            let cost = messages[idx].estimated_tokens();
+            if cost <= remaining {
+                remaining = remaining.saturating_sub(cost);
+                kept_prior.push(idx);
+            } else {
+                break;
+            }
+        }
+        kept_prior.reverse();
     }
-    for idx in kept_indices {
+
+    let mut out = Vec::with_capacity(
+        1 + kept_prior.len() + usize::from(active_goal.is_some()) + kept_tail.len(),
+    );
+    out.push(messages[system_idx].clone());
+    for idx in kept_prior {
+        out.push(messages[idx].clone());
+    }
+    let new_goal_idx = if let Some(g) = active_goal {
+        let pos = out.len();
+        out.push(messages[g].clone());
+        pos
+    } else {
+        0
+    };
+    for idx in kept_tail {
         out.push(messages[idx].clone());
     }
 
     let dropped = messages.len().saturating_sub(out.len());
+    Ok((out, dropped, new_goal_idx))
+}
+
+/// Trims conversation messages to fit within `budget.input_budget()`.
+///
+/// Preserves the leading system prompt and the first user goal message, keeping the newest suffix
+/// of intermediate messages while avoiding orphaned `Role::Tool` messages.
+pub fn trim_messages_to_budget(
+    messages: &[ChatMessage],
+    budget: &ContextBudget,
+) -> Result<(Vec<ChatMessage>, usize)> {
+    let goal_idx = messages
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, m)| m.role == Role::User)
+        .map_or(0, |(idx, _)| idx);
+    let (out, dropped, _) = trim_messages_with_goal(messages, budget, goal_idx)?;
     Ok((out, dropped))
 }

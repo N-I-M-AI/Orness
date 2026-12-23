@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::guards::{LoopGuard, RepeatCheck, trim_messages_to_budget};
+use crate::guards::{LoopGuard, RepeatCheck, trim_messages_with_goal};
 use crate::parser::{ParsedTurn, parse_model_response};
 use crate::prompt::{
     build_agent_system_prompt, format_tool_observation, malformed_call_repair_prompt,
@@ -102,7 +102,14 @@ impl AgentEngine {
         // Keep only the most recent prior history that fits inside history_tokens.
         let bounded_history = trim_prior_history(&cfg.prior_history, cfg.budget.history_tokens);
         messages.extend(bounded_history);
+        let mut goal_idx = messages.len();
         messages.push(ChatMessage::user(goal));
+
+        let obs_byte_cap = cfg.agent.max_tool_output_bytes.min(
+            (cfg.budget.tool_results_tokens as usize)
+                .saturating_mul(4)
+                .max(256),
+        );
 
         let mut params = cfg
             .profile
@@ -180,20 +187,20 @@ impl AgentEngine {
                 &events,
             );
 
-            let (trimmed_messages, dropped) = match trim_messages_to_budget(&messages, &cfg.budget)
-            {
-                Ok(pair) => pair,
-                Err(err) => {
-                    transition(
-                        &mut current_state,
-                        AgentState::Failed,
-                        iteration,
-                        &mut state_history,
-                        &events,
-                    );
-                    return Err(err);
-                }
-            };
+            let (trimmed_messages, dropped, new_goal_idx) =
+                match trim_messages_with_goal(&messages, &cfg.budget, goal_idx) {
+                    Ok(triple) => triple,
+                    Err(err) => {
+                        transition(
+                            &mut current_state,
+                            AgentState::Failed,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+                        return Err(err);
+                    }
+                };
             if dropped > 0 {
                 emit(
                     &events,
@@ -204,6 +211,7 @@ impl AgentEngine {
                 );
             }
             messages = trimmed_messages;
+            goal_idx = new_goal_idx;
 
             let est_prompt_tokens: u32 = messages
                 .iter()
@@ -515,7 +523,7 @@ impl AgentEngine {
                                     false,
                                     false,
                                     &repair,
-                                    cfg.agent.max_tool_output_bytes,
+                                    obs_byte_cap,
                                 );
                                 push_observation(&mut messages, origin, &call, obs);
                                 tool_records.push(ToolCallRecord {
@@ -587,7 +595,7 @@ impl AgentEngine {
                         let mut bounded_ctx = self.tool_ctx.clone();
                         bounded_ctx.limits.execution_timeout =
                             bounded_ctx.limits.execution_timeout.min(remaining_total);
-                        bounded_ctx.limits.max_output_bytes = cfg.agent.max_tool_output_bytes;
+                        bounded_ctx.limits.max_output_bytes = obs_byte_cap;
 
                         let tool_started = Instant::now();
                         let exec_res = self
@@ -616,7 +624,7 @@ impl AgentEngine {
                                     true,
                                     output.truncated,
                                     &output.content,
-                                    cfg.agent.max_tool_output_bytes,
+                                    obs_byte_cap,
                                 );
                                 push_observation(&mut messages, origin, &call, obs);
                                 emit(
@@ -690,7 +698,7 @@ impl AgentEngine {
                                     false,
                                     false,
                                     &err_body,
-                                    cfg.agent.max_tool_output_bytes,
+                                    obs_byte_cap,
                                 );
                                 push_observation(&mut messages, origin, &call, obs);
                                 emit(

@@ -4,7 +4,7 @@ use std::time::Duration;
 use orness_agent::{
     AgentEngine, AgentEvent, AgentRunConfig, AgentState, AgentStopReason, LoopGuard, ParsedTurn,
     RecoveryKind, RepeatCheck, ToolCallOrigin, canonical_action_signature, parse_model_response,
-    sanitize_untrusted_tool_content, trim_messages_to_budget,
+    sanitize_untrusted_tool_content, trim_messages_to_budget, trim_messages_with_goal,
 };
 use orness_core::{
     AgentConfig, ChatMessage, ChatResponse, CompletionMeta, ContextBudget, FinishReason,
@@ -599,6 +599,36 @@ async fn transient_provider_retry_and_context_trimming_under_4096_budget()
     assert!(dropped > 0);
     assert_eq!(trimmed[0].content, "system rules");
     assert_eq!(trimmed[1].content, "original goal");
+    let used: u32 = trimmed
+        .iter()
+        .map(|m| m.estimated_tokens())
+        .fold(0, u32::saturating_add);
+    assert!(used <= budget.input_budget());
+    Ok(())
+}
+
+#[test]
+fn trim_messages_with_goal_preserves_active_goal_over_prior_history()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let budget = ContextBudget::default();
+    let old_big = "h".repeat(16_000);
+    let msgs = vec![
+        ChatMessage::system("system prompt"),
+        ChatMessage::user(format!("prior question {old_big}")),
+        ChatMessage::assistant("prior answer"),
+        ChatMessage::user("active goal"),
+        ChatMessage::assistant("recent step"),
+        ChatMessage::user("recent observation"),
+    ];
+    let (trimmed, dropped, new_goal_idx) = trim_messages_with_goal(&msgs, &budget, 3)?;
+    assert!(dropped > 0);
+    assert_eq!(trimmed[0].content, "system prompt");
+    assert_eq!(trimmed[new_goal_idx].content, "active goal");
+    assert!(
+        !trimmed
+            .iter()
+            .any(|m| m.content.starts_with("prior question"))
+    );
     let used: u32 = trimmed
         .iter()
         .map(|m| m.estimated_tokens())
