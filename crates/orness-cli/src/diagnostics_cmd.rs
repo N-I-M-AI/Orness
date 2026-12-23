@@ -88,6 +88,21 @@ pub async fn run_doctor(
         hint: None,
     });
 
+    let ro_tools = orness_tools::ToolRegistry::with_readonly_defaults()
+        .list()
+        .len();
+    checks.push(DiagnosticCheck {
+        name: "agent".to_string(),
+        status: DiagnosticStatus::Ok,
+        summary: format!(
+            "{ro_tools} read-only tools registered · max_iterations={} · step_timeout={}s · total_timeout={}s",
+            loaded.config.agent.max_iterations,
+            loaded.config.agent.step_timeout_secs,
+            loaded.config.agent.total_timeout_secs,
+        ),
+        hint: Some("Use `--agent` or `/agent` to run bounded read-only workspace inspection.".to_string()),
+    });
+
     if health.reachable {
         let ver = health.version.as_deref().unwrap_or("unknown");
         let latency = health.latency_ms.unwrap_or(0);

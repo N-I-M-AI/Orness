@@ -22,9 +22,29 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
-    /// Run in read-only mode (recorded in session state; no file writes in Phase 1).
+    /// Run in read-only mode (enforced for Phase 2 read-only tools; no file writes).
     #[arg(long, global = true)]
     pub readonly: bool,
+
+    /// Enable Phase 2 bounded read-only agent loop with workspace inspection tools.
+    #[arg(long, global = true)]
+    pub agent: bool,
+
+    /// Override maximum agent loop iterations (minimum 1).
+    #[arg(long, global = true)]
+    pub max_iterations: Option<u32>,
+
+    /// Override per-step agent timeout in seconds (minimum 1).
+    #[arg(long, global = true)]
+    pub step_timeout: Option<u64>,
+
+    /// Override overall agent run timeout in seconds (minimum 1).
+    #[arg(long, global = true)]
+    pub total_timeout: Option<u64>,
+
+    /// Override workspace root directory for agent tools (defaults to cwd).
+    #[arg(long, global = true)]
+    pub workspace: Option<PathBuf>,
 
     /// Override the context window token limit (minimum 512).
     #[arg(long, global = true)]
@@ -146,6 +166,28 @@ mod tests {
                 action: ConfigCommand::Show
             })
         ));
+
+        let ag = Cli::try_parse_from([
+            "orness",
+            "--agent",
+            "--readonly",
+            "--max-iterations",
+            "5",
+            "--step-timeout",
+            "60",
+            "--total-timeout",
+            "180",
+            "--workspace",
+            "/tmp/demo",
+            "Inspect Cargo.toml",
+        ])?;
+        assert!(ag.agent);
+        assert!(ag.readonly);
+        assert_eq!(ag.max_iterations, Some(5));
+        assert_eq!(ag.step_timeout, Some(60));
+        assert_eq!(ag.total_timeout, Some(180));
+        assert_eq!(ag.workspace, Some(PathBuf::from("/tmp/demo")));
+        assert_eq!(ag.prompt.as_deref(), Some("Inspect Cargo.toml"));
         Ok(())
     }
 }

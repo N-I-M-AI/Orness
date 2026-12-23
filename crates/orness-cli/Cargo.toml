@@ -18,8 +18,10 @@ path = "src/main.rs"
 clap.workspace = true
 crossterm.workspace = true
 futures.workspace = true
+orness-agent = { path = "../orness-agent" }
 orness-core = { path = "../orness-core" }
 orness-providers = { path = "../orness-providers" }
+orness-tools = { path = "../orness-tools" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

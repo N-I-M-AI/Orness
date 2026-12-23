@@ -1,3 +1,4 @@
+mod agent_runner;
 mod cli;
 mod diagnostics_cmd;
 mod logging;
@@ -62,6 +63,15 @@ async fn run() -> Result<()> {
     if let Some(max_tokens) = args.max_tokens {
         loaded.config.generation.max_tokens = Some(max_tokens);
     }
+    if let Some(max_iter) = args.max_iterations {
+        loaded.config.agent.max_iterations = max_iter;
+    }
+    if let Some(step_to) = args.step_timeout {
+        loaded.config.agent.step_timeout_secs = step_to;
+    }
+    if let Some(total_to) = args.total_timeout {
+        loaded.config.agent.total_timeout_secs = total_to;
+    }
     if args.no_stream {
         loaded.config.general.stream = false;
     }
@@ -124,12 +134,17 @@ async fn run() -> Result<()> {
         None
     };
 
+    let workspace_root = args.workspace.clone().unwrap_or_else(|| cwd.clone());
+
     let mut session = ChatSession::new(SessionConfig {
         profile,
         backend_model: matched.backend_model,
         permission_mode: loaded.config.general.permission_mode,
         context_budget: loaded.config.context,
         generation_overrides: loaded.config.generation,
+        agent_config: loaded.config.agent,
+        agent_mode: args.agent,
+        workspace_root,
         show_thinking: loaded.config.general.show_thinking,
         enable_thinking,
         stream: loaded.config.general.stream,
