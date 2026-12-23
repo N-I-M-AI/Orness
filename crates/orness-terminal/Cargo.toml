@@ -1,0 +1,22 @@
+[package]
+name = "orness-terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Managed command execution with workspace cwd enforcement, timeouts, cancellation, output capping, and secret redaction"
+
+[lints]
+workspace = true
+
+[dependencies]
+orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

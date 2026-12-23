@@ -1229,7 +1229,18 @@ dependencies = [
  "orness-core",
  "regex",
  "serde",
- "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "orness-terminal"
+version = "0.1.0"
+dependencies = [
+ "orness-core",
+ "orness-security",
+ "serde",
  "tempfile",
  "tokio",
  "tokio-util",
