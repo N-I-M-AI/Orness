@@ -37,5 +37,9 @@
   - `orness-cli`: `orness eval list` and `orness eval run` (`--mode`, `--lang`, `--task`, `--category`, `--seed`, `--task-timeout`, `--no-repair`, `--output`, `--json`)
   - Real local **NIM-2 Coder 7B** (`hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M`) live verification (`doctor`, `models`, streaming chat, agent tool calling, `--plan`, `--review`, `/compact`, and full 10-task Raw-vs-ORNESS benchmarks)
   - Evidence-driven optimizations for 4,096-token local models (JSON-key compact tool catalog, concrete `<tool_call>` prompting, prose-safe standalone/multi-JSON parser & bare-call recovery, multi-snippet implementation-first context selection, mutation-aware `LoopGuard`, review-mode context deduplication, and repair-loop post-limit verification), doubling live NIM-2 pass rate from 20% to 40% (`+20.0 pp` over Raw) and unlocking 42 tool calls (88.1% success) from 0 baseline
-- [ ] **Phase 8 — Release** *(awaiting user approval)*
-  - Cross-platform builds, install scripts, GitHub Actions CI, release binaries, final docs & integration suite
+- [x] **Phase 8 — Release** *(v0.1.0 Release Ready)*
+  - Optimized MSRV-1.85-safe `[profile.release]` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, preserving unwind for RAII `TerminalGuard`)
+  - Cross-platform GitHub Actions CI (`.github/workflows/ci.yml`: `ubuntu-latest`, `macos-latest`, `windows-latest`, `rustfmt`, `clippy -D warnings`, `cargo test`, release smoke checks, installer dry-runs, and MSRV `1.85.0` check + `cargo metadata` audit)
+  - Multi-target GitHub Actions Release workflow (`.github/workflows/release.yml`: `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`, `.tar.gz`/`.zip` archives with `LICENSE`, `README.md`, `orness.example.toml`, verified `SHA256SUMS.txt`, and GitHub Release publishing)
+  - Cross-platform SHA-256 verified installers (`scripts/install.sh`, `scripts/install.ps1` with `--dry-run`/`-DryRun`, zero automatic model downloads) and reproducible local packager (`scripts/package-release.sh`)
+  - Final deterministic release integration tests (`crates/orness-cli/tests/phase8_release_tests.rs`, bringing workspace total to **106 passing tests**), local release binary verification, live local NIM-2 Coder 7B release-binary smoke check, and final documentation polish
