@@ -1,0 +1,34 @@
+[package]
+name = "orness-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Interactive Ratatui + Crossterm terminal user interface for ORNESS"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait.workspace = true
+crossterm.workspace = true
+futures.workspace = true
+orness-agent = { path = "../orness-agent" }
+orness-context = { path = "../orness-context" }
+orness-core = { path = "../orness-core" }
+orness-git = { path = "../orness-git" }
+orness-memory = { path = "../orness-memory" }
+orness-security = { path = "../orness-security" }
+orness-tools = { path = "../orness-tools" }
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+orness-providers = { path = "../orness-providers" }
+tempfile.workspace = true
+wiremock.workspace = true
