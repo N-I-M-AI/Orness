@@ -38,4 +38,4 @@ To verify a reproducible local release archive without committing build artifact
 
 ## Documentation
 
-Update `CHANGELOG.md`, `ROADMAP.md`, `SECURITY.md`, and `RESUME.md` when completing milestones. Keep `Cargo.lock` updated and committed with dependency changes.
+Update `CHANGELOG.md` for user-facing changes and `SECURITY.md` when security boundaries change. Keep `Cargo.lock` updated and committed with dependency changes.

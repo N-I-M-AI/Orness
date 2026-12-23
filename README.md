@@ -126,4 +126,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-[Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Report a security issue](SECURITY.md) · [Apache 2.0 license](LICENSE)
+[Changelog](CHANGELOG.md) · [Report a security issue](SECURITY.md) · [Apache 2.0 license](LICENSE)
