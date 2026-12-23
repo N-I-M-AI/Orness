@@ -7,14 +7,16 @@ use orness_core::{
     ChatMessage, CompletionMeta, InferenceProvider, ModelProfileRegistry, OrnessError, Result,
     StreamEvent,
 };
+use orness_tools::ToolRegistry;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent_runner::run_agent_turn;
 use crate::diagnostics_cmd::{run_models, run_profiles};
 use crate::session::ChatSession;
 use crate::theme::{Theme, detect_git_branch, wordmark};
 
-/// Runs a single prompt turn (streaming or buffered) with Ctrl-C cancellation support.
+/// Runs a single prompt turn (streaming chat or Phase 2 read-only agent loop) with Ctrl-C cancel.
 pub async fn execute_single_prompt(
     provider: Arc<dyn InferenceProvider>,
     session: &mut ChatSession,
@@ -29,12 +31,16 @@ pub async fn execute_single_prompt(
         }
     });
 
-    let result = run_turn(provider, session, prompt, cancel, theme).await;
+    let result = if session.agent_mode {
+        run_agent_turn(provider, session, prompt, cancel, theme).await
+    } else {
+        run_turn(provider, session, prompt, cancel, theme).await
+    };
     sig_task.abort();
     result
 }
 
-/// Runs the Phase 1 interactive terminal REPL.
+/// Runs the interactive terminal REPL (Phase 1 chat + Phase 2 read-only agent mode).
 pub async fn run_interactive(
     provider: Arc<dyn InferenceProvider>,
     registry: &ModelProfileRegistry,
@@ -42,11 +48,12 @@ pub async fn run_interactive(
     cwd: &Path,
     theme: Theme,
 ) -> Result<()> {
+    let tool_count = ToolRegistry::with_readonly_defaults().list().len();
     println!("{}", wordmark(theme));
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 1 (Foundation & Inference)"),
+        theme.muted("v0.1.0 · Phase 2 (Agent Engine · Read-Only Tools)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -57,15 +64,18 @@ pub async fn run_interactive(
     println!(
         "{}",
         theme.muted(&format!(
-            "model: {} ({}) · ctx: {} · mode: {} · branch: {}",
+            "model: {} ({}) · ctx: {} · mode: {} ({}) · tools: {tool_count} read-only · branch: {branch}",
             session.backend_model,
             session.profile.id,
             session.budget.context_window,
             session.permission_mode,
-            branch
+            if session.agent_mode { "agent" } else { "chat" },
         ))
     );
-    println!("{}", theme.muted(&format!("cwd:   {}", cwd.display())));
+    println!(
+        "{}",
+        theme.muted(&format!("workspace: {}", session.workspace_root.display()))
+    );
 
     let health = provider.health_check().await;
     if health.reachable {
@@ -137,7 +147,12 @@ pub async fn run_interactive(
     let mut pending_exit_on_ctrl_c = false;
 
     loop {
-        print!("{} ", theme.violet("orness>"));
+        let prompt_label = if session.agent_mode {
+            "orness[agent]>"
+        } else {
+            "orness>"
+        };
+        print!("{} ", theme.violet(prompt_label));
         let _ = io::stdout().flush();
 
         let incoming = tokio::select! {
@@ -180,14 +195,25 @@ pub async fn run_interactive(
         let prompt = input.to_string();
 
         let mut task = tokio::spawn(async move {
-            let res = run_turn(
-                turn_provider,
-                &mut turn_session,
-                &prompt,
-                turn_cancel,
-                theme,
-            )
-            .await;
+            let res = if turn_session.agent_mode {
+                run_agent_turn(
+                    turn_provider,
+                    &mut turn_session,
+                    &prompt,
+                    turn_cancel,
+                    theme,
+                )
+                .await
+            } else {
+                run_turn(
+                    turn_provider,
+                    &mut turn_session,
+                    &prompt,
+                    turn_cancel,
+                    theme,
+                )
+                .await
+            };
             (res, turn_session)
         });
 
@@ -372,23 +398,107 @@ async fn handle_slash_command(
             return Ok(true);
         }
         "/help" => {
-            println!("{}", theme.violet("Phase 1 Commands"));
+            println!("{}", theme.violet("ORNESS Commands (Phase 1 & Phase 2)"));
             println!("  /help             Show this command list");
+            println!("  /agent [on|off]   Toggle interactive read-only agent mode");
+            println!("  /agent <prompt>   Run a single bounded read-only agent task");
+            println!("  /tools            List registered Phase 2 read-only tools");
             println!("  /model <name>     Switch active model and profile");
             println!("  /models           List models installed on the provider");
             println!("  /profile          Show active model profile details");
             println!("  /context          Show context window allocation and usage");
-            println!("  /status           Show session statistics and provider info");
-            println!("  /settings         Show active generation parameters");
+            println!("  /status           Show session statistics, agent & provider info");
+            println!("  /settings         Show active generation and agent parameters");
             println!("  /clear            Clear conversation history");
             println!("  /exit             Quit ORNESS");
             println!();
             println!(
                 "{}",
                 theme.muted(
-                    "Roadmap commands (/plan, /agent, /review, /memory, /diff, /undo, /compact, /permissions, /resume, /stop) arrive in Phases 2–5."
+                    "Roadmap commands (/permissions, /diff, /undo in Phase 3; /memory, /compact, /resume in Phase 4; /plan, /review in Phase 6)."
                 )
             );
+        }
+        "/tools" => {
+            let registry = ToolRegistry::with_readonly_defaults();
+            println!("{}", theme.violet("Registered Read-Only Tools (Phase 2)"));
+            for tool in registry.list() {
+                println!("  {:<16} {}", theme.text(tool.name()), tool.description());
+            }
+        }
+        "/agent" => {
+            let rest = input.strip_prefix("/agent").unwrap_or("").trim();
+            match rest {
+                "" => {
+                    session.agent_mode = !session.agent_mode;
+                    println!(
+                        "{} Agent mode is now {}.",
+                        theme.ok("[ OK ]"),
+                        if session.agent_mode {
+                            "ON (read-only tools)"
+                        } else {
+                            "OFF (chat)"
+                        }
+                    );
+                }
+                "on" => {
+                    session.agent_mode = true;
+                    println!(
+                        "{} Agent mode is now ON (read-only tools).",
+                        theme.ok("[ OK ]")
+                    );
+                }
+                "off" => {
+                    session.agent_mode = false;
+                    println!("{} Agent mode is now OFF (chat).", theme.ok("[ OK ]"));
+                }
+                task_prompt => {
+                    let cancel = CancellationToken::new();
+                    let turn_cancel = cancel.clone();
+                    let turn_provider = Arc::clone(&provider);
+                    let mut turn_session = session.clone();
+                    let goal = task_prompt.to_string();
+                    let mut task = tokio::spawn(async move {
+                        let res = run_agent_turn(
+                            turn_provider,
+                            &mut turn_session,
+                            &goal,
+                            turn_cancel,
+                            theme,
+                        )
+                        .await;
+                        (res, turn_session)
+                    });
+                    let (result, updated_session) = tokio::select! {
+                        res = &mut task => match res {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                eprintln!("{} internal task error: {e}", theme.err("[error]"));
+                                return Ok(false);
+                            }
+                        },
+                        _ = tokio::signal::ctrl_c() => {
+                            cancel.cancel();
+                            match task.await {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    eprintln!("\n{}", theme.warn("[agent cancelled]"));
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    };
+                    match result {
+                        Ok(()) => *session = updated_session,
+                        Err(OrnessError::Cancelled) => {
+                            eprintln!("\n{}", theme.warn("[agent cancelled]"));
+                        }
+                        Err(err) => {
+                            eprintln!("{} {err}", theme.err("[error]"));
+                        }
+                    }
+                }
+            }
         }
         "/clear" => {
             session.clear_history();
@@ -464,6 +574,11 @@ async fn handle_slash_command(
                 session.backend_model, session.profile.id
             );
             println!("  mode:       {}", session.permission_mode);
+            println!(
+                "  agent_mode: {} (4 read-only tools)",
+                if session.agent_mode { "on" } else { "off" }
+            );
+            println!("  workspace:  {}", session.workspace_root.display());
             println!("  turns:      {}", session.turn_count);
             println!(
                 "  tokens:     {} prompt / {} completion",
@@ -483,11 +598,37 @@ async fn handle_slash_command(
             println!("  repeat_penalty: {:?}", session.params.repeat_penalty);
             println!("  max_tokens:     {:?}", session.params.max_tokens);
             println!("  num_ctx:        {:?}", session.params.num_ctx);
+            println!();
+            println!("{}", theme.violet("Agent Parameters"));
+            println!("  tool_protocol:  {:?}", session.profile.tool_call_protocol);
+            println!("  max_iterations: {}", session.agent_config.max_iterations);
+            println!(
+                "  max_calls/turn: {}",
+                session.agent_config.max_tool_calls_per_turn
+            );
+            println!(
+                "  step_timeout:   {}s",
+                session.agent_config.step_timeout_secs
+            );
+            println!(
+                "  total_timeout:  {}s",
+                session.agent_config.total_timeout_secs
+            );
+            println!(
+                "  tool_timeout:   {}s",
+                session.agent_config.tool_timeout_secs
+            );
+            println!(
+                "  max_tokens_run: {}",
+                session.agent_config.max_total_tokens
+            );
         }
-        "/plan" | "/agent" | "/review" | "/stop" => {
+        "/plan" | "/review" | "/stop" => {
             println!(
                 "{}",
-                theme.muted(&format!("{cmd} is scheduled for Phase 2 (Agent engine) / Phase 6 (Planning & review modes)."))
+                theme.muted(&format!(
+                    "{cmd} is scheduled for Phase 6 (Planning & review modes)."
+                ))
             );
         }
         "/permissions" | "/diff" | "/undo" => {
@@ -510,7 +651,7 @@ async fn handle_slash_command(
             println!(
                 "{}",
                 theme.warn(&format!(
-                    "Unknown command '{other}'. Type /help for Phase 1 commands."
+                    "Unknown command '{other}'. Type /help for available commands."
                 ))
             );
         }

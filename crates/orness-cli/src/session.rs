@@ -1,9 +1,12 @@
+use std::path::PathBuf;
+
+use orness_agent::AgentResult;
 use orness_core::{
-    ChatMessage, ChatRequest, CompletionMeta, ContextBudget, GenerationParams, ModelProfile,
-    PermissionMode,
+    AgentConfig, ChatMessage, ChatRequest, CompletionMeta, ContextBudget, FinishReason,
+    GenerationParams, InferenceTiming, ModelProfile, PermissionMode, TokenUsage,
 };
 
-/// Stateful conversation session for Phase 1 streaming chat and context accounting.
+/// Stateful conversation session for streaming chat, read-only agent turns, and context accounting.
 #[derive(Debug, Clone)]
 pub struct ChatSession {
     pub profile: ModelProfile,
@@ -11,6 +14,9 @@ pub struct ChatSession {
     pub permission_mode: PermissionMode,
     pub params: GenerationParams,
     pub budget: ContextBudget,
+    pub agent_config: AgentConfig,
+    pub agent_mode: bool,
+    pub workspace_root: PathBuf,
     pub show_thinking: bool,
     pub enable_thinking: Option<bool>,
     pub stream: bool,
@@ -29,6 +35,9 @@ pub struct SessionConfig {
     pub permission_mode: PermissionMode,
     pub context_budget: ContextBudget,
     pub generation_overrides: GenerationParams,
+    pub agent_config: AgentConfig,
+    pub agent_mode: bool,
+    pub workspace_root: PathBuf,
     pub show_thinking: bool,
     pub enable_thinking: Option<bool>,
     pub stream: bool,
@@ -51,6 +60,9 @@ impl ChatSession {
             permission_mode: cfg.permission_mode,
             params,
             budget: cfg.context_budget,
+            agent_config: cfg.agent_config,
+            agent_mode: cfg.agent_mode,
+            workspace_root: cfg.workspace_root,
             show_thinking: cfg.show_thinking,
             enable_thinking: cfg.enable_thinking,
             stream: cfg.stream,
@@ -126,6 +138,35 @@ impl ChatSession {
         self.last_meta = Some(meta);
     }
 
+    /// Records a completed agent turn into session history and cumulative telemetry counters.
+    pub fn record_agent_turn(&mut self, prompt: &str, result: &AgentResult) {
+        let mut assistant = ChatMessage::assistant(result.final_answer.clone());
+        assistant.thinking = result.thinking.clone();
+        self.history.push(ChatMessage::user(prompt));
+        self.history.push(assistant);
+        self.cumulative_prompt_tokens = self
+            .cumulative_prompt_tokens
+            .saturating_add(result.total_prompt_tokens);
+        self.cumulative_completion_tokens = self
+            .cumulative_completion_tokens
+            .saturating_add(result.total_completion_tokens);
+        self.turn_count = self.turn_count.saturating_add(1);
+        self.last_meta = Some(CompletionMeta {
+            model: self.backend_model.clone(),
+            finish_reason: FinishReason::Stop,
+            usage: TokenUsage {
+                prompt_tokens: u32::try_from(result.total_prompt_tokens).ok(),
+                completion_tokens: u32::try_from(result.total_completion_tokens).ok(),
+            },
+            timing: InferenceTiming {
+                total_duration_ms: result.total_duration_ms,
+                load_duration_ms: None,
+                prompt_eval_duration_ms: None,
+                eval_duration_ms: None,
+            },
+        });
+    }
+
     /// Clears conversation history while keeping model and parameter settings.
     pub fn clear_history(&mut self) {
         self.history.clear();
@@ -173,6 +214,9 @@ mod tests {
             permission_mode: PermissionMode::Review,
             context_budget: ContextBudget::default(),
             generation_overrides: GenerationParams::default(),
+            agent_config: AgentConfig::default(),
+            agent_mode: false,
+            workspace_root: PathBuf::from("."),
             show_thinking: true,
             enable_thinking: None,
             stream: true,

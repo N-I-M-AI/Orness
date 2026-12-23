@@ -8,11 +8,12 @@
   - Deterministic `MockProvider`
   - Diagnostics (`doctor`), model listing/inspection (`models`), profiles, config management
   - Basic interactive streaming CLI with Ctrl-C cancellation
-- [ ] **Phase 2 — Agent engine** *(awaiting user approval)*
-  - Agent state machine, bounded loop, repeated-action detection
-  - Structured tool calling (native + text-structured recovery)
-  - Tool registry, read-only filesystem tools, ripgrep repository search
-- [ ] **Phase 3 — Editing and execution**
+- [x] **Phase 2 — Agent engine**
+  - `orness-tools`: typed tool registry, JSON Schema validation, `WorkspacePolicy`, UTF-8 output caps, and read-only tools (`read_file`, `list_directory`, `find_files`, `search_code` backed by `ignore`, `globset`, `grep-regex`, `grep-searcher`)
+  - `orness-agent`: bounded state machine, loop/ping-pong guards, iteration/token/timeout/cancellation limits, transient retries, untrusted `<tool_result>` isolation, structured `AgentEvent` stream
+  - Structured tool calling (`TextStructured` for `nim-2-coder`, `NativeWithTextFallback` for `nim-3-coder`) with malformed-call recovery
+  - CLI/REPL integration (`--agent`, `--max-iterations`, `--step-timeout`, `--total-timeout`, `--workspace`, `/agent`, `/tools`, stderr progress & telemetry)
+- [ ] **Phase 3 — Editing and execution** *(awaiting user approval)*
   - Targeted code editing, unified diffs, atomic writes, undo/rollback
   - Permission enforcement (`read-only`, `review`, `workspace-auto`)
   - Terminal execution, Git integration, checkpoints
