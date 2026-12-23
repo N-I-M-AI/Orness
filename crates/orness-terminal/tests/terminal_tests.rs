@@ -265,7 +265,11 @@ async fn utf8_truncation_and_secret_redaction_on_stdout_stderr()
 
     // Multi-byte UTF-8 truncation respects byte cap and remains valid UTF-8.
     let multibyte_cmd = if cfg!(windows) {
-        "powershell -NoProfile -Command \"[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Write-Output ([string]::new([char]0x2605, 180))\""
+        std::fs::write(
+            ws.path().join("emit_utf8.ps1"),
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nWrite-Output ([string]::new([char]0x2605, 180))\n",
+        )?;
+        "powershell -NoProfile -ExecutionPolicy Bypass -File emit_utf8.ps1"
     } else {
         "printf '%0.s🚀' $(seq 1 120)"
     };

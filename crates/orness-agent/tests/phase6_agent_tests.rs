@@ -206,7 +206,7 @@ async fn test_driven_repair_detects_patches_and_verifies_fix_respecting_approval
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<RepairEvent>();
     let review_cfg = make_cfg(PermissionMode::Review);
     let verify_cmd = if cfg!(windows) {
-        "findstr /C:\"fixed\" value.txt >nul || (echo error: expected fixed 1>&2 & exit /b 1)"
+        "findstr /C:fixed value.txt"
     } else {
         "grep -q fixed value.txt || (echo 'error: expected fixed' >&2; exit 1)"
     };
@@ -242,7 +242,7 @@ async fn test_driven_repair_detects_patches_and_verifies_fix_respecting_approval
     // Running repair again now short-circuits as AlreadyPassing!
     let second = engine
         .run_repair(
-            &RepairConfig::new("grep -q fixed value.txt", 2),
+            &RepairConfig::new(verify_cmd, 2),
             &review_cfg,
             CancellationToken::new(),
             None,
