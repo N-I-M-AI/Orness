@@ -5,6 +5,7 @@ members = [
     "crates/orness-providers",
     "crates/orness-security",
     "crates/orness-terminal",
+    "crates/orness-git",
     "crates/orness-tools",
     "crates/orness-agent",
     "crates/orness-cli",

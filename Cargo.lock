@@ -1204,6 +1204,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orness-git"
+version = "0.1.0"
+dependencies = [
+ "orness-core",
+ "orness-security",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "orness-providers"
 version = "0.1.0"
 dependencies = [
