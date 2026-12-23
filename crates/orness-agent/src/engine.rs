@@ -1,0 +1,970 @@
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use orness_core::{
+    AgentConfig, ChatMessage, ChatRequest, ChatResponse, CompletionMeta, ContextBudget,
+    FinishReason, GenerationParams, InferenceProvider, ModelProfile, OrnessError, PermissionMode,
+    Result, Role, StreamEvent, ToolCall, ToolCallProtocol,
+};
+use orness_tools::{ToolContext, ToolRegistry};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use crate::guards::{LoopGuard, RepeatCheck, trim_messages_to_budget};
+use crate::parser::{ParsedTurn, parse_model_response};
+use crate::prompt::{
+    build_agent_system_prompt, format_tool_observation, malformed_call_repair_prompt,
+    repeated_action_repair_prompt,
+};
+use crate::state::{
+    AgentEvent, AgentResult, AgentRunSummary, AgentState, AgentStopReason, RecoveryKind,
+    ToolCallOrigin, ToolCallRecord,
+};
+
+const MAX_TRANSIENT_STEP_RETRIES: u32 = 2;
+
+/// Per-run configuration for [`AgentEngine::run`].
+#[derive(Debug, Clone)]
+pub struct AgentRunConfig {
+    pub profile: ModelProfile,
+    pub backend_model: String,
+    pub permission_mode: PermissionMode,
+    pub budget: ContextBudget,
+    pub generation_overrides: GenerationParams,
+    pub enable_thinking: Option<bool>,
+    pub agent: AgentConfig,
+    pub prior_history: Vec<ChatMessage>,
+}
+
+/// Bounded, observable Phase 2 read-only agent execution engine.
+pub struct AgentEngine {
+    provider: Arc<dyn InferenceProvider>,
+    tools: Arc<ToolRegistry>,
+    tool_ctx: ToolContext,
+}
+
+impl fmt::Debug for AgentEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgentEngine")
+            .field("provider_id", &self.provider.id())
+            .field("tools", &self.tools)
+            .field("permission_mode", &self.tool_ctx.permission_mode)
+            .finish()
+    }
+}
+
+impl AgentEngine {
+    /// Creates a new engine wired to a provider, tool registry, and workspace-scoped tool context.
+    pub fn new(
+        provider: Arc<dyn InferenceProvider>,
+        tools: Arc<ToolRegistry>,
+        tool_ctx: ToolContext,
+    ) -> Self {
+        Self {
+            provider,
+            tools,
+            tool_ctx,
+        }
+    }
+
+    /// Executes a bounded read-only agent loop for `goal`, streaming structured [`AgentEvent`]s.
+    pub async fn run(
+        &self,
+        goal: &str,
+        cfg: &AgentRunConfig,
+        cancel: CancellationToken,
+        events: Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<AgentResult> {
+        cfg.agent.validate()?;
+        cfg.budget.validate()?;
+
+        let run_started = Instant::now();
+        let total_deadline = run_started + Duration::from_secs(cfg.agent.total_timeout_secs);
+        let mut state_history = Vec::new();
+        let mut current_state = AgentState::Understanding;
+        state_history.push(current_state);
+        emit(
+            &events,
+            AgentEvent::StateChanged {
+                iteration: 0,
+                from: current_state,
+                to: current_state,
+            },
+        );
+
+        let system_prompt = build_agent_system_prompt(&cfg.profile, &self.tools, &cfg.budget);
+        let mut messages: Vec<ChatMessage> = Vec::new();
+        messages.push(ChatMessage::system(system_prompt));
+
+        // Keep only the most recent prior history that fits inside history_tokens.
+        let bounded_history = trim_prior_history(&cfg.prior_history, cfg.budget.history_tokens);
+        messages.extend(bounded_history);
+        messages.push(ChatMessage::user(goal));
+
+        let mut params = cfg
+            .profile
+            .default_params
+            .merge_overrides(&cfg.generation_overrides);
+        params.num_ctx = Some(cfg.budget.context_window);
+        if params.max_tokens.is_none() {
+            params.max_tokens = Some(cfg.budget.response_reserve_tokens);
+        }
+
+        let native_tools = match cfg.profile.tool_call_protocol {
+            ToolCallProtocol::Native | ToolCallProtocol::NativeWithTextFallback => {
+                self.tools.definitions()
+            }
+            ToolCallProtocol::TextStructured => Vec::new(),
+        };
+
+        let tool_names: Vec<String> = self
+            .tools
+            .list()
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+
+        let mut loop_guard = LoopGuard::new(cfg.agent.max_repeated_actions);
+        let mut tool_records: Vec<ToolCallRecord> = Vec::new();
+        let mut thinking_parts: Vec<String> = Vec::new();
+        let mut total_prompt_tokens = 0_u64;
+        let mut total_completion_tokens = 0_u64;
+        let mut malformed_count = 0_u32;
+
+        let max_iterations = cfg.agent.max_iterations;
+
+        for iteration in 1..=max_iterations {
+            if cancel.is_cancelled() {
+                transition(
+                    &mut current_state,
+                    AgentState::Cancelled,
+                    iteration,
+                    &mut state_history,
+                    &events,
+                );
+                return Err(OrnessError::Cancelled);
+            }
+
+            let now = Instant::now();
+            if now >= total_deadline {
+                transition(
+                    &mut current_state,
+                    AgentState::Failed,
+                    iteration,
+                    &mut state_history,
+                    &events,
+                );
+                emit_finished(
+                    &events,
+                    AgentStopReason::TimeoutExceeded,
+                    iteration.saturating_sub(1),
+                    tool_records.len(),
+                    total_prompt_tokens,
+                    total_completion_tokens,
+                    run_started,
+                );
+                return Err(OrnessError::Timeout {
+                    secs: cfg.agent.total_timeout_secs,
+                    context: "agent overall execution deadline".to_string(),
+                });
+            }
+
+            transition(
+                &mut current_state,
+                AgentState::Planning,
+                iteration,
+                &mut state_history,
+                &events,
+            );
+
+            let (trimmed_messages, dropped) = match trim_messages_to_budget(&messages, &cfg.budget)
+            {
+                Ok(pair) => pair,
+                Err(err) => {
+                    transition(
+                        &mut current_state,
+                        AgentState::Failed,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    return Err(err);
+                }
+            };
+            if dropped > 0 {
+                emit(
+                    &events,
+                    AgentEvent::ContextTrimmed {
+                        iteration,
+                        dropped_messages: dropped,
+                    },
+                );
+            }
+            messages = trimmed_messages;
+
+            let est_prompt_tokens: u32 = messages
+                .iter()
+                .map(|m| m.estimated_tokens())
+                .fold(0_u32, u32::saturating_add);
+
+            emit(
+                &events,
+                AgentEvent::IterationStarted {
+                    iteration,
+                    max_iterations,
+                    estimated_prompt_tokens: est_prompt_tokens,
+                    context_window: cfg.budget.context_window,
+                },
+            );
+
+            let request = ChatRequest {
+                model: cfg.backend_model.clone(),
+                messages: messages.clone(),
+                tools: native_tools.clone(),
+                params: params.clone(),
+                stream: true,
+                think: cfg.enable_thinking,
+                format: None,
+            };
+
+            let step_budget = Duration::from_secs(cfg.agent.step_timeout_secs)
+                .min(total_deadline.saturating_duration_since(Instant::now()));
+
+            let step_started = Instant::now();
+            let response = match self
+                .execute_step_with_retry(request, step_budget, iteration, &cancel, &events)
+                .await
+            {
+                Ok(resp) => resp,
+                Err(OrnessError::Cancelled) => {
+                    transition(
+                        &mut current_state,
+                        AgentState::Cancelled,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    emit_finished(
+                        &events,
+                        AgentStopReason::Cancelled,
+                        iteration,
+                        tool_records.len(),
+                        total_prompt_tokens,
+                        total_completion_tokens,
+                        run_started,
+                    );
+                    return Err(OrnessError::Cancelled);
+                }
+                Err(err @ OrnessError::Timeout { .. }) => {
+                    transition(
+                        &mut current_state,
+                        AgentState::Failed,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    emit_finished(
+                        &events,
+                        AgentStopReason::TimeoutExceeded,
+                        iteration,
+                        tool_records.len(),
+                        total_prompt_tokens,
+                        total_completion_tokens,
+                        run_started,
+                    );
+                    return Err(err);
+                }
+                Err(err) => {
+                    transition(
+                        &mut current_state,
+                        AgentState::Failed,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    return Err(err);
+                }
+            };
+
+            let step_ms = step_started.elapsed().as_millis() as u64;
+            if let Some(thinking) = &response.message.thinking
+                && !thinking.is_empty()
+            {
+                thinking_parts.push(thinking.clone());
+            }
+
+            let step_prompt = u64::from(
+                response
+                    .meta
+                    .usage
+                    .prompt_tokens
+                    .unwrap_or(est_prompt_tokens),
+            );
+            let step_completion = u64::from(
+                response
+                    .meta
+                    .usage
+                    .completion_tokens
+                    .unwrap_or_else(|| orness_core::estimate_tokens(&response.message.content)),
+            );
+            total_prompt_tokens = total_prompt_tokens.saturating_add(step_prompt);
+            total_completion_tokens = total_completion_tokens.saturating_add(step_completion);
+
+            emit(
+                &events,
+                AgentEvent::StepCompleted {
+                    iteration,
+                    usage: response.meta.usage,
+                    duration_ms: step_ms,
+                },
+            );
+
+            let total_tokens = total_prompt_tokens.saturating_add(total_completion_tokens);
+            if total_tokens > u64::from(cfg.agent.max_total_tokens) {
+                transition(
+                    &mut current_state,
+                    AgentState::Failed,
+                    iteration,
+                    &mut state_history,
+                    &events,
+                );
+                emit_finished(
+                    &events,
+                    AgentStopReason::TokenBudgetExceeded,
+                    iteration,
+                    tool_records.len(),
+                    total_prompt_tokens,
+                    total_completion_tokens,
+                    run_started,
+                );
+                return Err(OrnessError::AgentLimitExceeded {
+                    reason: format!(
+                        "cumulative token budget exceeded ({total_tokens} > {})",
+                        cfg.agent.max_total_tokens
+                    ),
+                });
+            }
+
+            let parsed = parse_model_response(
+                cfg.profile.tool_call_protocol,
+                &response,
+                cfg.agent.max_tool_calls_per_turn as usize,
+            );
+
+            match parsed {
+                ParsedTurn::FinalAnswer { text } => {
+                    transition(
+                        &mut current_state,
+                        AgentState::Finalizing,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    emit(
+                        &events,
+                        AgentEvent::AssistantDelta {
+                            iteration,
+                            text: text.clone(),
+                        },
+                    );
+                    transition(
+                        &mut current_state,
+                        AgentState::Completed,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    let total_duration_ms = run_started.elapsed().as_millis() as u64;
+                    emit_finished(
+                        &events,
+                        AgentStopReason::Completed,
+                        iteration,
+                        tool_records.len(),
+                        total_prompt_tokens,
+                        total_completion_tokens,
+                        run_started,
+                    );
+                    return Ok(AgentResult {
+                        final_answer: text,
+                        thinking: (!thinking_parts.is_empty()).then(|| thinking_parts.join("\n")),
+                        stop_reason: AgentStopReason::Completed,
+                        iterations: iteration,
+                        tool_calls: tool_records,
+                        total_prompt_tokens,
+                        total_completion_tokens,
+                        total_duration_ms,
+                        state_history,
+                    });
+                }
+
+                ParsedTurn::Malformed {
+                    raw_snippet,
+                    reason,
+                } => {
+                    malformed_count = malformed_count.saturating_add(1);
+                    transition(
+                        &mut current_state,
+                        AgentState::Recovering,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    emit(
+                        &events,
+                        AgentEvent::RecoveryTriggered {
+                            iteration,
+                            kind: RecoveryKind::MalformedToolCall,
+                            message: reason.clone(),
+                        },
+                    );
+                    warn!(
+                        iteration,
+                        malformed_count,
+                        snippet = %raw_snippet,
+                        "malformed tool call response"
+                    );
+
+                    if malformed_count > cfg.agent.max_malformed_retries {
+                        transition(
+                            &mut current_state,
+                            AgentState::Failed,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+                        emit_finished(
+                            &events,
+                            AgentStopReason::MalformedRecoveryExhausted,
+                            iteration,
+                            tool_records.len(),
+                            total_prompt_tokens,
+                            total_completion_tokens,
+                            run_started,
+                        );
+                        return Err(OrnessError::AgentLimitExceeded {
+                            reason: format!(
+                                "exceeded max malformed tool-call retries ({}): {reason}",
+                                cfg.agent.max_malformed_retries
+                            ),
+                        });
+                    }
+
+                    messages.push(response.message.clone());
+                    messages.push(ChatMessage::user(malformed_call_repair_prompt(
+                        &reason,
+                        &tool_names,
+                    )));
+                }
+
+                ParsedTurn::ToolCalls { calls, .. } => {
+                    malformed_count = 0;
+                    transition(
+                        &mut current_state,
+                        AgentState::SelectingTool,
+                        iteration,
+                        &mut state_history,
+                        &events,
+                    );
+                    messages.push(response.message.clone());
+
+                    for parsed_call in calls {
+                        let call = parsed_call.call;
+                        let origin = parsed_call.origin;
+
+                        emit(
+                            &events,
+                            AgentEvent::ToolCallRequested {
+                                iteration,
+                                call: call.clone(),
+                                origin,
+                            },
+                        );
+
+                        transition(
+                            &mut current_state,
+                            AgentState::ValidatingArguments,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+
+                        match loop_guard.check_action(&call.name, &call.arguments) {
+                            RepeatCheck::Allow => {}
+                            RepeatCheck::WarnAndRecover { action, count } => {
+                                transition(
+                                    &mut current_state,
+                                    AgentState::Recovering,
+                                    iteration,
+                                    &mut state_history,
+                                    &events,
+                                );
+                                emit(
+                                    &events,
+                                    AgentEvent::RecoveryTriggered {
+                                        iteration,
+                                        kind: RecoveryKind::RepeatedAction,
+                                        message: format!("repeated '{action}' ({count}x)"),
+                                    },
+                                );
+                                let repair = repeated_action_repair_prompt(&call.name, count);
+                                let (obs, truncated) = format_tool_observation(
+                                    &call.name,
+                                    false,
+                                    false,
+                                    &repair,
+                                    cfg.agent.max_tool_output_bytes,
+                                );
+                                push_observation(&mut messages, origin, &call, obs);
+                                tool_records.push(ToolCallRecord {
+                                    iteration,
+                                    tool_name: call.name,
+                                    arguments: call.arguments,
+                                    origin,
+                                    ok: false,
+                                    summary: format!("blocked repeated call ({count}x)"),
+                                    truncated,
+                                    duration_ms: 0,
+                                });
+                                continue;
+                            }
+                            RepeatCheck::TripLoop { action, count } => {
+                                transition(
+                                    &mut current_state,
+                                    AgentState::Failed,
+                                    iteration,
+                                    &mut state_history,
+                                    &events,
+                                );
+                                emit_finished(
+                                    &events,
+                                    AgentStopReason::LoopDetected,
+                                    iteration,
+                                    tool_records.len(),
+                                    total_prompt_tokens,
+                                    total_completion_tokens,
+                                    run_started,
+                                );
+                                return Err(OrnessError::AgentLoopDetected { action, count });
+                            }
+                        }
+
+                        transition(
+                            &mut current_state,
+                            AgentState::ExecutingTool,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+
+                        let remaining_total =
+                            total_deadline.saturating_duration_since(Instant::now());
+                        if remaining_total.is_zero() {
+                            transition(
+                                &mut current_state,
+                                AgentState::Failed,
+                                iteration,
+                                &mut state_history,
+                                &events,
+                            );
+                            emit_finished(
+                                &events,
+                                AgentStopReason::TimeoutExceeded,
+                                iteration,
+                                tool_records.len(),
+                                total_prompt_tokens,
+                                total_completion_tokens,
+                                run_started,
+                            );
+                            return Err(OrnessError::Timeout {
+                                secs: cfg.agent.total_timeout_secs,
+                                context: "agent overall execution deadline".to_string(),
+                            });
+                        }
+
+                        let mut bounded_ctx = self.tool_ctx.clone();
+                        bounded_ctx.limits.execution_timeout =
+                            bounded_ctx.limits.execution_timeout.min(remaining_total);
+                        bounded_ctx.limits.max_output_bytes = cfg.agent.max_tool_output_bytes;
+
+                        let tool_started = Instant::now();
+                        let exec_res = self
+                            .tools
+                            .execute(
+                                &call.name,
+                                call.arguments.clone(),
+                                &bounded_ctx,
+                                cancel.child_token(),
+                            )
+                            .await;
+                        let elapsed_ms = tool_started.elapsed().as_millis() as u64;
+
+                        transition(
+                            &mut current_state,
+                            AgentState::ObservingResult,
+                            iteration,
+                            &mut state_history,
+                            &events,
+                        );
+
+                        match exec_res {
+                            Ok(output) => {
+                                let (obs, truncated) = format_tool_observation(
+                                    &output.tool_name,
+                                    true,
+                                    output.truncated,
+                                    &output.content,
+                                    cfg.agent.max_tool_output_bytes,
+                                );
+                                push_observation(&mut messages, origin, &call, obs);
+                                emit(
+                                    &events,
+                                    AgentEvent::ToolCallCompleted {
+                                        iteration,
+                                        tool_name: output.tool_name.clone(),
+                                        summary: output.summary.clone(),
+                                        truncated,
+                                        duration_ms: output.duration_ms,
+                                        ok: true,
+                                    },
+                                );
+                                tool_records.push(ToolCallRecord {
+                                    iteration,
+                                    tool_name: output.tool_name,
+                                    arguments: call.arguments,
+                                    origin,
+                                    ok: true,
+                                    summary: output.summary,
+                                    truncated,
+                                    duration_ms: output.duration_ms,
+                                });
+                            }
+                            Err(OrnessError::Cancelled) => {
+                                transition(
+                                    &mut current_state,
+                                    AgentState::Cancelled,
+                                    iteration,
+                                    &mut state_history,
+                                    &events,
+                                );
+                                emit_finished(
+                                    &events,
+                                    AgentStopReason::Cancelled,
+                                    iteration,
+                                    tool_records.len(),
+                                    total_prompt_tokens,
+                                    total_completion_tokens,
+                                    run_started,
+                                );
+                                return Err(OrnessError::Cancelled);
+                            }
+                            Err(err) => {
+                                let recovery_kind = match &err {
+                                    OrnessError::ToolNotFound { .. } => {
+                                        Some(RecoveryKind::UnknownTool)
+                                    }
+                                    OrnessError::ToolValidation { .. } => {
+                                        Some(RecoveryKind::InvalidArguments)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(kind) = recovery_kind {
+                                    emit(
+                                        &events,
+                                        AgentEvent::RecoveryTriggered {
+                                            iteration,
+                                            kind,
+                                            message: err.to_string(),
+                                        },
+                                    );
+                                }
+                                let err_summary = err.to_string();
+                                let err_body = format!(
+                                    "{err_summary}\nAvailable read-only tools: [{}].",
+                                    tool_names.join(", ")
+                                );
+                                let (obs, truncated) = format_tool_observation(
+                                    &call.name,
+                                    false,
+                                    false,
+                                    &err_body,
+                                    cfg.agent.max_tool_output_bytes,
+                                );
+                                push_observation(&mut messages, origin, &call, obs);
+                                emit(
+                                    &events,
+                                    AgentEvent::ToolCallCompleted {
+                                        iteration,
+                                        tool_name: call.name.clone(),
+                                        summary: err_summary.clone(),
+                                        truncated,
+                                        duration_ms: elapsed_ms,
+                                        ok: false,
+                                    },
+                                );
+                                tool_records.push(ToolCallRecord {
+                                    iteration,
+                                    tool_name: call.name,
+                                    arguments: call.arguments,
+                                    origin,
+                                    ok: false,
+                                    summary: err_summary,
+                                    truncated,
+                                    duration_ms: elapsed_ms,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        transition(
+            &mut current_state,
+            AgentState::Failed,
+            max_iterations,
+            &mut state_history,
+            &events,
+        );
+        emit_finished(
+            &events,
+            AgentStopReason::MaxIterationsReached,
+            max_iterations,
+            tool_records.len(),
+            total_prompt_tokens,
+            total_completion_tokens,
+            run_started,
+        );
+        Err(OrnessError::AgentLimitExceeded {
+            reason: format!("reached max_iterations ({max_iterations}) without a final answer"),
+        })
+    }
+
+    async fn execute_step_with_retry(
+        &self,
+        request: ChatRequest,
+        step_timeout: Duration,
+        iteration: u32,
+        cancel: &CancellationToken,
+        events: &Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<ChatResponse> {
+        let mut last_err: Option<OrnessError> = None;
+
+        for attempt in 0..=MAX_TRANSIENT_STEP_RETRIES {
+            if cancel.is_cancelled() {
+                return Err(OrnessError::Cancelled);
+            }
+            if step_timeout.is_zero() {
+                return Err(OrnessError::Timeout {
+                    secs: 0,
+                    context: "agent step timeout".to_string(),
+                });
+            }
+
+            let step_cancel = cancel.child_token();
+            let stream_fut =
+                self.collect_step_stream(request.clone(), iteration, step_cancel.clone(), events);
+
+            let res = tokio::select! {
+                _ = cancel.cancelled() => {
+                    step_cancel.cancel();
+                    return Err(OrnessError::Cancelled);
+                }
+                timed = tokio::time::timeout(step_timeout, stream_fut) => match timed {
+                    Ok(inner) => inner,
+                    Err(_) => {
+                        step_cancel.cancel();
+                        return Err(OrnessError::Timeout {
+                            secs: step_timeout.as_secs().max(1),
+                            context: format!("agent step {iteration}"),
+                        });
+                    }
+                }
+            };
+
+            match res {
+                Ok(resp) => return Ok(resp),
+                Err(OrnessError::Cancelled) => return Err(OrnessError::Cancelled),
+                Err(err) if err.is_retryable() && attempt < MAX_TRANSIENT_STEP_RETRIES => {
+                    let delay_ms = 100_u64.saturating_mul(1_u64 << attempt.min(3));
+                    debug!(
+                        iteration,
+                        attempt = attempt + 1,
+                        delay_ms,
+                        error = %err,
+                        "retrying transient inference step failure"
+                    );
+                    emit(
+                        events,
+                        AgentEvent::RecoveryTriggered {
+                            iteration,
+                            kind: RecoveryKind::TransientProviderError,
+                            message: format!("retry {}: {err}", attempt + 1),
+                        },
+                    );
+                    last_err = Some(err);
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(OrnessError::Cancelled),
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| OrnessError::ProviderProtocol {
+            provider: self.provider.id().to_string(),
+            message: "exhausted transient step retries".to_string(),
+        }))
+    }
+
+    async fn collect_step_stream(
+        &self,
+        request: ChatRequest,
+        iteration: u32,
+        cancel: CancellationToken,
+        events: &Option<mpsc::UnboundedSender<AgentEvent>>,
+    ) -> Result<ChatResponse> {
+        let mut stream = self.provider.chat_stream(request, cancel).await?;
+        let mut thinking = String::new();
+        let mut content = String::new();
+        let mut tool_calls = Vec::new();
+        let mut meta: Option<CompletionMeta> = None;
+
+        while let Some(item) = stream.next().await {
+            match item? {
+                StreamEvent::ThinkingDelta(delta) => {
+                    thinking.push_str(&delta);
+                    emit(
+                        events,
+                        AgentEvent::ThinkingDelta {
+                            iteration,
+                            text: delta,
+                        },
+                    );
+                }
+                StreamEvent::ContentDelta(delta) => {
+                    content.push_str(&delta);
+                }
+                StreamEvent::ToolCalls(calls) => {
+                    tool_calls.extend(calls);
+                }
+                StreamEvent::Done(done_meta) => {
+                    meta = Some(done_meta);
+                }
+            }
+        }
+
+        let meta = meta.ok_or_else(|| OrnessError::ProviderProtocol {
+            provider: self.provider.id().to_string(),
+            message: "stream ended without completion metadata".to_string(),
+        })?;
+
+        let finish_reason = if !tool_calls.is_empty() && meta.finish_reason == FinishReason::Stop {
+            FinishReason::ToolCalls
+        } else {
+            meta.finish_reason
+        };
+
+        Ok(ChatResponse {
+            message: ChatMessage {
+                role: Role::Assistant,
+                content,
+                thinking: (!thinking.is_empty()).then_some(thinking),
+                tool_calls,
+                tool_call_id: None,
+                name: None,
+            },
+            meta: CompletionMeta {
+                finish_reason,
+                ..meta
+            },
+        })
+    }
+}
+
+fn push_observation(
+    messages: &mut Vec<ChatMessage>,
+    origin: ToolCallOrigin,
+    call: &ToolCall,
+    observation: String,
+) {
+    match origin {
+        ToolCallOrigin::Native => {
+            let mut msg = ChatMessage::tool(&call.name, observation);
+            msg.tool_call_id = call.id.clone();
+            messages.push(msg);
+        }
+        ToolCallOrigin::TextStructured => {
+            messages.push(ChatMessage::user(observation));
+        }
+    }
+}
+
+fn trim_prior_history(history: &[ChatMessage], history_budget: u32) -> Vec<ChatMessage> {
+    let mut remaining = history_budget;
+    let mut kept_rev = Vec::new();
+    for msg in history.iter().rev() {
+        let cost = msg.estimated_tokens();
+        if cost <= remaining {
+            remaining = remaining.saturating_sub(cost);
+            kept_rev.push(msg.clone());
+        } else {
+            break;
+        }
+    }
+    kept_rev.reverse();
+    kept_rev
+}
+
+fn transition(
+    current: &mut AgentState,
+    next: AgentState,
+    iteration: u32,
+    history: &mut Vec<AgentState>,
+    events: &Option<mpsc::UnboundedSender<AgentEvent>>,
+) {
+    let from = *current;
+    *current = next;
+    history.push(next);
+    emit(
+        events,
+        AgentEvent::StateChanged {
+            iteration,
+            from,
+            to: next,
+        },
+    );
+}
+
+fn emit(events: &Option<mpsc::UnboundedSender<AgentEvent>>, event: AgentEvent) {
+    if let Some(tx) = events {
+        let _ = tx.send(event);
+    }
+}
+
+fn emit_finished(
+    events: &Option<mpsc::UnboundedSender<AgentEvent>>,
+    stop_reason: AgentStopReason,
+    iterations: u32,
+    tool_calls_count: usize,
+    total_prompt_tokens: u64,
+    total_completion_tokens: u64,
+    started: Instant,
+) {
+    emit(
+        events,
+        AgentEvent::Finished {
+            summary: AgentRunSummary {
+                stop_reason,
+                iterations,
+                tool_calls_count,
+                total_prompt_tokens,
+                total_completion_tokens,
+                total_duration_ms: started.elapsed().as_millis() as u64,
+            },
+        },
+    );
+}
