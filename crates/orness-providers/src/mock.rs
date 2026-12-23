@@ -149,11 +149,12 @@ impl MockProvider {
             .map(|m| m.estimated_tokens())
             .fold(0_u32, u32::saturating_add);
         let reply = format!(
-            "[MOCK] Deterministic Phase 5 response for model '{}'. Received: \"{}\". \
-             Phase 5 supports streaming inference, model profiles, configuration, diagnostics, \
-             targeted file editing with diffs/undo, permission modes, secret redaction, managed command execution, Git operations, \
-             Tree-sitter repository indexing, automatic context compaction, ORNESS.md instructions, SQLite session memory, \
-             and the interactive Ratatui terminal UI.",
+            "[MOCK] Deterministic Phase 6 response for model '{}'. Received: \"{}\". \
+             Phase 6 supports streaming inference across Ollama and OpenAI-compatible/llama.cpp/LM Studio/vLLM providers, \
+             model profiles & deterministic task-based routing, planning & review modes, bounded test-driven repair, \
+             MCP JSON-RPC stdio client with strict approval gating, targeted file editing with diffs/undo, \
+             permission modes, secret redaction, managed command execution, Git operations, Tree-sitter indexing, \
+             compaction, ORNESS.md, SQLite memory, and the interactive Ratatui TUI.",
             request.model, last_user
         );
         let completion_tokens = estimate_tokens(&reply);
@@ -194,7 +195,7 @@ impl InferenceProvider for MockProvider {
             provider_name: self.display_name().to_string(),
             endpoint: self.endpoint().to_string(),
             reachable: true,
-            version: Some("mock-phase5".to_string()),
+            version: Some("mock-phase6".to_string()),
             latency_ms: Some(0),
             model_count: Some(self.models.len()),
             error: None,

@@ -26,9 +26,13 @@
 - [x] **Phase 5 — Terminal experience**
   - `orness-tui`: full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal interface with graphite/electric-violet & `NO_COLOR` themes, header status bar & context utilization meter, streaming rendering, collapsible `<think>` blocks, pure-Rust syntax-highlighted fenced code blocks & colored unified diffs, secret-redacted UI rendering, async channel-backed interactive modal approval dialogs (`y`/`a`/`n`/`Esc`) with destructive-action guards, multi-line prompt input with history & slash-command completion/dispatch, responsive side/overlay drawers (`Context`, `Diff / Undo`, `Help`), and RAII terminal cleanup
   - `orness-core` & `orness-cli`: `TuiConfig` (`[tui]` TOML + `ORNESS_NO_TUI`), `--tui` / `--no-tui` flags with default TTY launch and automatic non-TTY fallback to line REPL, and `orness doctor` `tui` readiness check
-- [ ] **Phase 6 — Advanced intelligence** *(awaiting user approval)*
-  - Planning & review modes, test-driven repair, llama.cpp/LM Studio/vLLM/OpenAI-compatible providers, model routing, MCP client
-- [ ] **Phase 7 — Evaluation and optimization**
+- [x] **Phase 6 — Advanced intelligence**
+  - Planning & review modes (`/plan`, `--plan`, `/review`, `--review`) enforcing strictly read-only exploration/inspection with `StructuredPlan` and severity-ranked `StructuredReview`
+  - Bounded test-driven repair loop (`/repair`, `--repair <cmd>`) implementing `detect -> extract diagnostics -> patch -> verify` respecting `PermissionMode`, `ApprovalHandler`, timeouts, loop guards, and token budgets
+  - `OpenAiCompatProvider` (`llamacpp`, `lmstudio`, `vllm`, `openai-compatible`) with HTTP/SSE streaming, `reasoning_content` + `<think>` splitting, incremental native tool calling, `/v1/models`, retries, cancellation, and API-key/header redaction
+  - Deterministic task-based model routing (`[routing]` for `default`, `planning`, `review`, `coding`, `fast`, plus explicit `fallback`) surfaced in `/status`, `/settings`, TUI header/Context drawer, and `orness doctor`
+  - `orness-mcp`: real MCP JSON-RPC 2.0 stdio client with `[mcp.servers.<name>]` config, `tools/list`, namespaced `mcp:<server>:<tool>` `McpToolAdapter`, strict JSON Schema validation, explicit approval gating (`mcp-gated:` scope), secret redaction, untrusted output isolation, timeouts, clean process teardown, and `/mcp` / `/tools` / `doctor` integration
+- [ ] **Phase 7 — Evaluation and optimization** *(awaiting user approval)*
   - Reproducible isolated benchmarks comparing raw vs ORNESS-wrapped NIM-2 & NIM-3 across Python, Java, JS, TS, Rust
 - [ ] **Phase 8 — Release**
   - Cross-platform builds, install scripts, GitHub Actions CI, release binaries, final docs & integration suite
