@@ -15,6 +15,7 @@ fn init_git_repo(dir: &std::path::Path) -> std::result::Result<(), Box<dyn std::
         &["config", "user.name", "ORNESS Test"][..],
         &["config", "user.email", "test@orness.local"][..],
         &["config", "commit.gpgsign", "false"][..],
+        &["config", "core.autocrlf", "false"][..],
     ] {
         let out = Command::new("git").current_dir(dir).args(args).output()?;
         assert!(out.status.success());

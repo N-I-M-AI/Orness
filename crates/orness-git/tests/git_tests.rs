@@ -31,6 +31,7 @@ fn setup_repo() -> std::result::Result<(tempfile::TempDir, GitClient), Box<dyn s
     run_cmd(dir.path(), &["config", "user.name", "ORNESS Test"])?;
     run_cmd(dir.path(), &["config", "user.email", "test@orness.local"])?;
     run_cmd(dir.path(), &["config", "commit.gpgsign", "false"])?;
+    run_cmd(dir.path(), &["config", "core.autocrlf", "false"])?;
     std::fs::write(dir.path().join("README.md"), "hello\n")?;
     run_cmd(dir.path(), &["add", "README.md"])?;
     run_cmd(dir.path(), &["commit", "-m", "initial commit"])?;
