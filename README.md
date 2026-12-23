@@ -1,14 +1,62 @@
 # ORNESS
 
+[![CI](https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml/badge.svg)](https://github.com/N-I-M-AI/Orness/actions/workflows/ci.yml)
+[![Release](https://github.com/N-I-M-AI/Orness/actions/workflows/release.yml/badge.svg)](https://github.com/N-I-M-AI/Orness/actions/workflows/release.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 **ORNESS** is a local-first AI coding agent harness written in Rust and engineered specifically for **NIM AI** language models (`NIM-2 Coder 7B` and `NIM-3 Coder 30B MoE`), optimized for consumer hardware (Apple M2 16 GB unified memory, RTX 4060 8 GB).
 
-> **Current Status:** Phase 7 — Evaluation, Optimization & Real NIM-2 Testing (Complete — awaiting maintainer approval for Phase 8).
-> Phase 7 adds the reproducible isolated multi-language benchmark harness (`crates/orness-eval`, 13th active crate) and `orness eval` CLI (`eval list`, `eval run`), runs live local **NIM-2 Coder 7B** (`hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M`) verification and Raw-vs-ORNESS benchmarks across Python, Rust, JavaScript, TypeScript, and Java under a 4,096-token `ContextBudget`, and ships evidence-driven small-model optimizations (JSON-key-friendly compact tool catalog, concrete `<tool_call>` prompting, prose-safe standalone/multi-JSON tool parsing & bare-call recovery, multi-snippet Tree-sitter context selection prioritizing implementation files, mutation-aware `LoopGuard` for edit-verify cycles, review-mode context deduplication, and repair-loop graceful verification). Phase 8 (release packaging / installers / CI release binaries) has **not** started.
+> **Current Status:** **v0.1.0 — Phase 8 Complete (Release Ready).**
+> All 8 roadmap phases are implemented and verified across **13 active Rust crates**, **106 deterministic offline tests**, cross-platform GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, plus MSRV `1.85.0`), multi-target release packaging (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-pc-windows-msvc`), SHA-256 verified install scripts, optimized release binary verification, and live local **NIM-2 Coder 7B** validation.
+
+## Installation
+
+ORNESS **never downloads AI model weights automatically**. Installers fetch only the prebuilt `orness` binary archive and verify its SHA-256 checksum against `SHA256SUMS.txt`.
+
+### macOS & Linux (Installer Script)
+
+```bash
+# Inspect detected target, URLs, and install path without downloading
+./scripts/install.sh --dry-run
+
+# Install latest GitHub Release (verifies SHA-256 before installing to ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/N-I-M-AI/Orness/main/scripts/install.sh | bash
+
+# Pin a specific version and custom install directory
+./scripts/install.sh --version v0.1.0 --install-dir "$HOME/.local/bin"
+```
+
+Supported prebuilt Unix targets: `aarch64-apple-darwin` (Apple Silicon macOS), `x86_64-apple-darwin` (Intel macOS), and `x86_64-unknown-linux-gnu` (Linux x86_64).
+
+### Windows (PowerShell Installer)
+
+```powershell
+# Preview target, URLs, and install path without downloading
+.\scripts\install.ps1 -DryRun
+
+# Install latest GitHub Release (verifies SHA-256 against SHA256SUMS.txt)
+.\scripts\install.ps1 -Version v0.1.0 -InstallDir "$env:LOCALAPPDATA\Programs\orness\bin"
+```
+
+Supported prebuilt Windows target: `x86_64-pc-windows-msvc`.
+
+### Build From Source & Local Release Packaging
+
+Requires stable Rust (MSRV **1.85+**, Edition 2024, `resolver = "3"`):
+
+```bash
+cargo build --release --locked -p orness-cli
+./target/release/orness --version
+./target/release/orness doctor
+
+# Reproducibly package a local release archive + verified SHA256SUMS.txt into target/release-dist/
+./scripts/package-release.sh
+```
 
 ## Workspace Crates (13 Active)
 
 - `crates/orness-core`: Domain types (`ToolAccess`, `PermissionMode`, `TaskRole`), `OrnessError` (including `Context`, `Memory`, `Mcp`), UTF-8-safe truncation helpers, layered TOML config (`ProviderConfig` with secret-redacted `Debug`/display, `RoutingConfig`, `McpConfig`/`McpServerConfig`, `AgentConfig`, `TerminalConfig`, `MemoryConfig`, `TuiConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
-- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming), `OpenAiCompatProvider` (HTTP/SSE streaming for `llamacpp`, `lmstudio`, `vllm`, `openai-compatible` with `reasoning_content` + inline `<think>` splitting, incremental native tool calls, `/v1/models`, retries, cancellation, and API-key/header redaction), deterministic `MockProvider` (`mock-phase7`), and provider factory.
+- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming), `OpenAiCompatProvider` (HTTP/SSE streaming for `llamacpp`, `lmstudio`, `vllm`, `openai-compatible` with `reasoning_content` + inline `<think>` splitting, incremental native tool calls, `/v1/models`, retries, cancellation, and API-key/header redaction), deterministic `MockProvider` (`mock-phase8`), and provider factory.
 - `crates/orness-security`: Single-source-of-truth `WorkspacePolicy`, application-layer `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant`, `mcp-gated:` explicit approval enforcement, destructive-action gating, pluggable `ApprovalHandler`, and `SecretRedactor`.
 - `crates/orness-terminal`: Managed `TerminalRunner` (`run_command`) enforcing workspace `cwd`, timeouts, `CancellationToken` termination, bounded UTF-8-safe stdout/stderr truncation, secret redaction, and destructive-command heuristics (application-layer only — no OS-level sandboxing).
 - `crates/orness-git`: Shell-free `GitClient` providing read-only inspection (`status`, `diff`, `log`, `list_branches`), controlled mutations (`branch`, `commit` blocking sensitive files), non-destructive & destructive rollback checkpoints, and explicit destructive-operation approval guards.
@@ -19,42 +67,43 @@
 - `crates/orness-agent`: Bounded agent state machine (`AgentMode::{Standard, Plan, Review}`), `run_plan` (`StructuredPlan`), `run_review` (`StructuredReview` + `ReviewScope`), bounded test-driven repair loop (`run_repair` / `RepairResult` / `extract_failure_diagnostics`), automatic context injection & compaction, `TextStructured` & `NativeWithTextFallback` parsers (including prose-safe standalone/multi-JSON tool parsing and bare pseudo-call recovery), mutation-aware `LoopGuard`, redacted untrusted `<tool_result>` envelope, and structured `AgentEvent` / `RepairEvent` streams.
 - `crates/orness-tui`: Full Ratatui (`0.29.0`) + Crossterm (`0.28.1`) interactive terminal interface sharing `ChatSession`, featuring graphite/violet & `NO_COLOR` themes, header status bar with mode/routing/MCP badges & context utilization meter, streaming viewport with collapsible `<think>` blocks, pure-Rust syntax highlighting & colored diffs, async channel-backed `TuiApprovalHandler` modal dialogs, multi-line `PromptEditor` with history & slash completion (21 commands including `/plan`, `/review`, `/repair`, `/mcp`), responsive `Context` / `Diff / Undo` / `Help` drawers, and RAII terminal cleanup.
 - `crates/orness-eval`: Reproducible isolated `tempfile` multi-language benchmark harness (`Python`, `Java`, `JavaScript`, `TypeScript`, `Rust`) comparing **Raw Model** vs **ORNESS-Wrapped** runs under identical 4,096-token `ContextBudget` constraints, with graceful host toolchain probing, automated command/structured-output verifiers, non-destructive isolated approval handling, and secret-redacted JSON + Markdown comparison reports.
-- `crates/orness-cli`: `orness` binary launching the Ratatui TUI on interactive TTYs (`--tui` / `--no-tui` / automatic non-TTY REPL fallback), single-shot `--plan`, `--review`, `--repair <cmd>`, `--agent`, `eval list` / `eval run`, `--provider <ollama|llamacpp|lmstudio|vllm|openai-compatible|mock>`, `--openai-url`, `--api-key`, `--no-mcp`, all Phase 1–6 flags, `doctor`, `models`, `profiles`, and `config`.
+- `crates/orness-cli`: `orness` binary launching the Ratatui TUI on interactive TTYs (`--tui` / `--no-tui` / automatic non-TTY REPL fallback), single-shot `--plan`, `--review`, `--repair <cmd>`, `--agent`, `eval list` / `eval run`, `--provider <ollama|llamacpp|lmstudio|vllm|openai-compatible|mock>`, `--openai-url`, `--api-key`, `--no-mcp`, all Phase 1–8 flags, `doctor`, `models`, `profiles`, and `config`.
 
 ## Quickstart
 
 ### Prerequisites
 
-- Stable Rust toolchain (MSRV 1.85+; built and verified on `rustc 1.100.0`)
+- Stable Rust toolchain (MSRV 1.85+; verified on `rustc 1.100.0` and CI MSRV `1.85.0`)
 - `git` (for `git_*` tools, `/review`, and `orness doctor` Git check)
 - Local inference server: [Ollama](https://ollama.com) (`http://127.0.0.1:11434`), `llama-server` (`llamacpp`, `http://127.0.0.1:8080/v1`), LM Studio (`lmstudio`, `http://127.0.0.1:1234/v1`), vLLM (`vllm`, `http://127.0.0.1:8000/v1`), or `--provider mock` for zero-network offline operation.
 - Optional language runtimes for `orness eval run`: `python3`, `javac`/`java`, `node` (v22.6+/24+ native TS or `tsc` + `node`), and `rustc`. Missing runtimes are reported honestly as skipped rather than failing or fabricating passes.
 
-### Build & Run
+### Offline Verification & Test Suite (No Model Weights Required)
+
+All **106 deterministic tests** and offline smoke commands run with Ratatui `TestBackend`, `MockProvider`, `wiremock`, mock stdio MCP servers, and isolated `tempfile` workspaces/Git repositories/SQLite DBs — no model weights are pulled automatically and mock outputs are clearly labeled `SIMULATED` (not real model benchmarks):
 
 ```bash
-cargo build --workspace
-cargo run -p orness-cli -- doctor
-cargo run -p orness-cli -- models
-cargo run -p orness-cli -- profiles
-cargo run -p orness-cli -- config show
-cargo run -p orness-cli -- eval list
-```
-
-### Offline Test Mode (No Model Weights Required)
-
-All Phase 1–7 tests (**100 passing**) and offline smoke commands run deterministically with Ratatui `TestBackend`, `MockProvider`, `wiremock`, mock stdio MCP servers, and isolated `tempfile` workspaces/Git repositories/SQLite DBs — no model weights are pulled automatically and mock outputs are clearly labeled `SIMULATED` (not real model benchmarks):
-
-```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo run -p orness-cli -- --provider mock                          # Launches Ratatui TUI on interactive TTY (auto-falls back to REPL if piped)
-cargo run -p orness-cli -- --provider mock --no-tui                 # Force line-based streaming REPL
-cargo run -p orness-cli -- --provider mock eval run --mode compare --task java-plan-gateway
+cargo build --release --locked -p orness-cli
+
+./target/release/orness --provider mock doctor --json
+./target/release/orness --provider mock eval list --json
+./target/release/orness --provider mock                          # Launches Ratatui TUI on interactive TTY (auto-falls back to REPL if piped)
+./target/release/orness --provider mock --no-tui                 # Force line-based streaming REPL
 ```
 
-### Real Local NIM-2 Coder 7B Evaluation Results (Live Local Inference)
+### CI & Release Automation (`.github/workflows/`)
 
-Measured live on `macos/aarch64` (Apple M2, 8 cores, `16.0 GiB` RAM) against locally installed Ollama (`v0.40.25`) serving `hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M` (`qwen2`, 7.62B, `Q4_K_M`, 4,096-token `ContextBudget`, `temp=0.20`, `seed=42`, all 5 host toolchains ready: `Python 3.15.2`, `javac 24.0.1`, `node v24.13.1`, `rustc 1.100.0`):
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml):** Runs on pushes to `main` / `testing-main` and PRs across `ubuntu-latest`, `macos-latest`, and `windows-latest` (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked -p orness-cli`, offline release binary smoke checks, installer dry-run checks, plus an MSRV `1.85.0` `cargo check` and `cargo metadata` audit). 100% deterministic and offline-safe.
+- **[`.github/workflows/release.yml`](.github/workflows/release.yml):** Triggered on `v*` tags and `workflow_dispatch`, building stripped optimized binaries for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc`, packaging `.tar.gz` / `.zip` archives with `LICENSE`, `README.md`, and `orness.example.toml`, generating & verifying `SHA256SUMS.txt`, and publishing GitHub Release artifacts.
+
+### Real Local NIM-2 Coder 7B Verification & Evaluation Results (Live Local Inference)
+
+Measured live on `macos/aarch64` (Apple M2, 8 cores, `16.0 GiB` RAM) against locally installed Ollama (`v0.40.25`) serving `hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M` (`qwen2`, 7.62B, `Q4_K_M`, 4.4 GiB, 4,096-token `ContextBudget`, `temp=0.20`, `seed=42`, all 5 host toolchains ready: `Python 3.15.2`, `javac 24.0.1`, `node v24.13.1`, `rustc 1.100.0`):
+
+- **Phase 8 release binary live smoke check (`target/release/orness`, 18 MB stripped):** Verified `orness doctor` (`Ollama v0.40.25, 4ms`, `NIM-2 Coder 7B comfortable`, 15 built-in tools, Tree-sitter 141 files / 1,417 symbols), `orness models`, and single-shot read-only streaming chat (`19.7 tok/s`, `in:71 out:13`, `ctx≈1%/4096`).
 
 | Stage | Variant | Passed / Eval | Pass Rate | Avg Iter | Tool Calls (OK%) | Malformed / Recoveries | Total Tokens (Avg) | Avg Latency |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -67,11 +116,11 @@ Key real-world findings on `NIM-2 Coder 7B`:
 - **Tool-calling unlock:** Eliminating `tool(arg:type)` pseudo-call priming in the compact catalog, adding concrete `<tool_call>` examples, and accepting prose-safe standalone/multi-JSON registered tool calls increased executed tool calls from **0** to **42** (**88.1% success**, **0 malformed parse failures**).
 - **Coding tasks unlocked by ORNESS:** `js-multifile-cart` (multi-file JavaScript, 4/4 tools, 2 iter, `node test.js` pass) and `java-bugfix-range` (Java bug fix, 4/4 tools, 5 iter, `javac` + `java` pass) both flipped from **FAIL** (Raw & baseline) to **PASS** under optimized ORNESS.
 - **Review-mode token/latency savings:** Deduplicating injected repo context in `AgentMode::Review` reduced `rs-review-security` wall-clock time from `53.5s` to `33.7s` (-37%) while preserving read-only guarantees and structured findings.
-- **Honest 7B limits:** On remaining coding tasks (`py-bugfix-discount`, `py-repair-ledger`, `rs-multifile-stats`, `js-targeted-slug`, `ts-bugfix-scheduler`, `ts-repair-cache`), NIM-2 7B actively invoked tools but either introduced logic/syntax errors (e.g., undefined Rust identifier `middle`), over-iterated past `max_iterations`, or hit the 180s wall-clock cap on M2. `NIM-3 Coder 30B MoE` remains untested on this 16 GB host due to ~18.6 GB Q4_K_M weight size.
+- **Honest 7B limits:** On remaining coding tasks (`py-bugfix-discount`, `py-repair-ledger`, `rs-multifile-stats`, `js-targeted-slug`, `ts-bugfix-scheduler`, `ts-repair-cache`), NIM-2 7B actively invoked tools but either introduced logic/syntax errors, over-iterated past `max_iterations`, or hit the 180s wall-clock cap on M2. `NIM-3 Coder 30B MoE` remains untested on this 16 GB host due to ~18.6 GB Q4_K_M weight size.
 
 ### Target Models (Manual Pull Only)
 
-ORNESS never downloads model weights automatically. To test against live local weights, pull manually:
+ORNESS never downloads model weights automatically. To run against live local weights, pull manually:
 
 - **NIM-2 Coder 7B** (`qwen2`, 7.6B dense, `Q4_K_M` ~4.7 GB, plain ChatML / text-structured `<tool_call>` protocol):
   ```bash
@@ -82,9 +131,9 @@ ORNESS never downloads model weights automatically. To test against live local w
   ollama pull hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M
   ```
 
-See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 7 state.
+See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [SECURITY.md](SECURITY.md) for honest application-layer security boundaries (no OS-level sandboxing claimed), [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 8 release state.
 
-## CLI & TUI Usage (Phases 1–7)
+## CLI & TUI Usage
 
 ```bash
 orness                                                        # Launch interactive Ratatui TUI on TTY (auto-falls back to line REPL when piped)

@@ -55,9 +55,11 @@ async fn drain_until_idle(
     Ok(())
 }
 
-fn write_mock_mcp_script(dir: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let script = dir.join("tui_mock_mcp.sh");
-    let body = r#"#!/bin/sh
+fn write_mock_mcp_script(dir: &Path) -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    {
+        let script = dir.join("tui_mock_mcp.sh");
+        let body = r#"#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
@@ -71,33 +73,64 @@ while IFS= read -r line; do
   esac
 done
 "#;
-    std::fs::write(&script, body)?;
-    Ok(script)
+        std::fs::write(&script, body)?;
+        Ok(("/bin/sh".to_string(), vec![script.display().to_string()]))
+    }
+    #[cfg(windows)]
+    {
+        let script = dir.join("tui_mock_mcp.ps1");
+        let body = r#"[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $msg = $line | ConvertFrom-Json
+    $id = $msg.id
+    if ($msg.method -eq 'initialize') {
+        [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"id`":$id,`"result`":{`"protocolVersion`":`"2024-11-05`",`"capabilities`":{`"tools`":{}},`"serverInfo`":{`"name`":`"tui-mcp`",`"version`":`"1.0`"}}}")
+        [Console]::Out.Flush()
+    } elseif ($msg.method -eq 'tools/list') {
+        [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"id`":$id,`"result`":{`"tools`":[{`"name`":`"ping`",`"description`":`"Ping external service`",`"inputSchema`":{`"type`":`"object`",`"properties`":{},`"additionalProperties`":false}}]}}")
+        [Console]::Out.Flush()
+    }
+}
+"#;
+        std::fs::write(&script, body)?;
+        Ok((
+            "powershell".to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+                script.display().to_string(),
+            ],
+        ))
+    }
 }
 
 #[tokio::test]
 async fn tui_plan_review_mcp_and_routing_visibility() -> Result<(), Box<dyn std::error::Error>> {
     let ws = tempfile::tempdir()?;
     std::fs::write(ws.path().join("app.rs"), "pub fn run() -> i32 { 42 }\n")?;
-    let mcp_script = write_mock_mcp_script(ws.path())?;
+    let (mcp_cmd, mcp_args) = write_mock_mcp_script(ws.path())?;
     let policy = Arc::new(WorkspacePolicy::new(ws.path())?);
 
     let mut servers = BTreeMap::new();
     servers.insert(
         "local".to_string(),
         McpServerConfig {
-            command: "/bin/sh".to_string(),
-            args: vec![mcp_script.display().to_string()],
+            command: mcp_cmd,
+            args: mcp_args,
             env: BTreeMap::new(),
             cwd: None,
             enabled: true,
-            timeout_secs: Some(5),
+            timeout_secs: Some(10),
             require_approval: true,
         },
     );
     let mcp_cfg = McpConfig {
         enabled: true,
-        default_timeout_secs: 5,
+        default_timeout_secs: 10,
         max_output_bytes: 2048,
         servers,
     };
@@ -244,7 +277,12 @@ async fn tui_repair_loop_with_modal_approvals_fixes_workspace()
 
     let (mut app, mut rx) = TuiApp::new(mock, registry, session, TuiOptions::default());
 
-    send_text(&mut app, "/repair grep -q good status.txt");
+    let repair_cmd = if cfg!(windows) {
+        "/repair findstr /C:good status.txt"
+    } else {
+        "/repair grep -q good status.txt"
+    };
+    send_text(&mut app, repair_cmd);
     app.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

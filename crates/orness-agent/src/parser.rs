@@ -215,10 +215,10 @@ fn parse_fenced_tool_call(content: &str, call_cap: usize) -> Option<ParsedTurn> 
     let after_marker = start + marker.len();
     // Require marker to be followed by whitespace/newline so prose mentions don't trigger.
     let rest = &content[after_marker..];
-    if let Some(first) = rest.chars().next()
-        && !first.is_whitespace()
-    {
-        return None;
+    if let Some(first) = rest.chars().next() {
+        if !first.is_whitespace() {
+            return None;
+        }
     }
 
     let Some(rel_end) = rest.find("```") else {
@@ -421,16 +421,15 @@ fn detect_bare_pseudo_tool_call(content: &str, known_tools: &[String]) -> Option
     let trimmed = content.trim();
     let candidate = strip_optional_code_fence(trimmed);
     for tool in known_tools {
-        if let Some(rest) = candidate.strip_prefix(tool.as_str())
-            && rest.starts_with('(')
-            && candidate.ends_with(')')
-        {
-            return Some(ParsedTurn::Malformed {
-                raw_snippet: truncate_line_chars(candidate, MAX_SNIPPET_CHARS),
-                reason: format!(
-                    "bare function call '{tool}(...)' is not valid; wrap JSON inside <tool_call>{{\"name\":\"{tool}\",\"arguments\":{{...}}}}</tool_call>"
-                ),
-            });
+        if let Some(rest) = candidate.strip_prefix(tool.as_str()) {
+            if rest.starts_with('(') && candidate.ends_with(')') {
+                return Some(ParsedTurn::Malformed {
+                    raw_snippet: truncate_line_chars(candidate, MAX_SNIPPET_CHARS),
+                    reason: format!(
+                        "bare function call '{tool}(...)' is not valid; wrap JSON inside <tool_call>{{\"name\":\"{tool}\",\"arguments\":{{...}}}}</tool_call>"
+                    ),
+                });
+            }
         }
     }
     None

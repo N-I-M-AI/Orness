@@ -233,19 +233,19 @@ fn search_code_blocking(
     let mut cancelled = false;
 
     if target_abs.is_file() {
-        if let Ok(meta) = std::fs::metadata(target_abs)
-            && meta.len() <= max_file_bytes
-        {
-            let mut sink = BoundedMatchSink {
-                file_rel: target_rel,
-                max_matches,
-                max_line_chars,
-                cancel,
-                matches: &mut matches,
-                truncated: &mut truncated,
-                cancelled: &mut cancelled,
-            };
-            let _ = searcher.search_path(regex_matcher, target_abs, &mut sink);
+        if let Ok(meta) = std::fs::metadata(target_abs) {
+            if meta.len() <= max_file_bytes {
+                let mut sink = BoundedMatchSink {
+                    file_rel: target_rel,
+                    max_matches,
+                    max_line_chars,
+                    cancel,
+                    matches: &mut matches,
+                    truncated: &mut truncated,
+                    cancelled: &mut cancelled,
+                };
+                let _ = searcher.search_path(regex_matcher, target_abs, &mut sink);
+            }
         }
     } else {
         let mut builder = WalkBuilder::new(target_abs);

@@ -1,4 +1,4 @@
-# ORNESS — Example Configuration (Phase 7)
+# ORNESS — Example Configuration (v0.1.0)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 # Run `orness eval list` / `orness eval run --mode compare` to evaluate Raw vs ORNESS-wrapped models under the [context] budget below.
 

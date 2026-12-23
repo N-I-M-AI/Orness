@@ -416,9 +416,14 @@ async fn cli_phase3_workspace_auto_edits_file_and_runs_command()
         "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"edit_file\\\",\\\"arguments\\\":{\\\"path\\\":\\\"hello.txt\\\",\\\"old_text\\\":\\\"old value\\\",\\\"new_text\\\":\\\"new value\\\"}}</tool_call>\"},\"done\":false}\n",
         "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":60,\"eval_count\":20}\n"
     );
-    let step2 = concat!(
-        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"<tool_call>{\\\"name\\\":\\\"run_command\\\",\\\"arguments\\\":{\\\"command\\\":\\\"cat hello.txt\\\"}}</tool_call>\"},\"done\":false}\n",
-        "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":90,\"eval_count\":16}\n"
+    let read_cmd = if cfg!(windows) {
+        "type hello.txt"
+    } else {
+        "cat hello.txt"
+    };
+    let step2 = format!(
+        "{{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{{\"role\":\"assistant\",\"content\":\"<tool_call>{{\\\"name\\\":\\\"run_command\\\",\\\"arguments\\\":{{\\\"command\\\":\\\"{read_cmd}\\\"}}}}</tool_call>\"}},\"done\":false}}\n\
+         {{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":90,\"eval_count\":16}}\n"
     );
     let step3 = concat!(
         "{\"model\":\"hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M\",\"message\":{\"role\":\"assistant\",\"content\":\"Updated hello.txt to new value and verified via command.\"},\"done\":false}\n",
@@ -477,7 +482,7 @@ async fn cli_phase3_workspace_auto_edits_file_and_runs_command()
     );
     let stderr = String::from_utf8(out.stderr)?;
     assert!(stderr.contains("[diff] hello.txt"));
-    assert!(stderr.contains("[cmd] $ cat hello.txt"));
+    assert!(stderr.contains(&format!("[cmd] $ {read_cmd}")));
     Ok(())
 }
 

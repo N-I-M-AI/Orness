@@ -105,10 +105,10 @@ impl RoutingConfig {
             ("routing.fast", self.fast.as_deref()),
             ("routing.fallback", self.fallback.as_deref()),
         ] {
-            if let Some(raw) = value
-                && raw.trim().is_empty()
-            {
-                return Err(OrnessError::Config(format!("{field} must not be empty")));
+            if let Some(raw) = value {
+                if raw.trim().is_empty() {
+                    return Err(OrnessError::Config(format!("{field} must not be empty")));
+                }
             }
         }
         Ok(())
@@ -159,27 +159,29 @@ impl RoutingConfig {
 
         // If we have an authoritative non-empty provider model catalog and the primary target
         // is not installed, check the explicit fallback target.
-        if let Some(models) = installed_models
-            && !models.is_empty()
-            && !primary_match.installed
-            && let Some(fallback_selector) = self.fallback.as_deref()
-            && !fallback_selector.eq_ignore_ascii_case(primary_selector)
-        {
-            let fb_profile = registry.resolve(fallback_selector);
-            let fb_match = registry.match_installed_model(fb_profile, fallback_selector, models);
-            if fb_match.installed {
-                return RoutingDecision {
-                    role,
-                    requested_model: primary_selector.to_string(),
-                    profile_id: fb_profile.id.clone(),
-                    backend_model: fb_match.backend_model.clone(),
-                    installed: true,
-                    used_fallback: true,
-                    reason: format!(
-                        "{primary_source} '{}' unavailable on provider; fell back to routing.fallback '{}'",
-                        primary_selector, fb_match.backend_model
-                    ),
-                };
+        if let Some(models) = installed_models {
+            if !models.is_empty() && !primary_match.installed {
+                if let Some(fallback_selector) = self.fallback.as_deref() {
+                    if !fallback_selector.eq_ignore_ascii_case(primary_selector) {
+                        let fb_profile = registry.resolve(fallback_selector);
+                        let fb_match =
+                            registry.match_installed_model(fb_profile, fallback_selector, models);
+                        if fb_match.installed {
+                            return RoutingDecision {
+                                role,
+                                requested_model: primary_selector.to_string(),
+                                profile_id: fb_profile.id.clone(),
+                                backend_model: fb_match.backend_model.clone(),
+                                installed: true,
+                                used_fallback: true,
+                                reason: format!(
+                                    "{primary_source} '{}' unavailable on provider; fell back to routing.fallback '{}'",
+                                    primary_selector, fb_match.backend_model
+                                ),
+                            };
+                        }
+                    }
+                }
             }
         }
 

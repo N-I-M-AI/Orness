@@ -433,13 +433,13 @@ impl EvalReport {
     /// Writes a report artifact to `path` (`.json` writes pretty JSON; `.md` writes Markdown;
     /// any other extension writes JSON and also writes a sibling `.md` summary).
     pub fn write_artifact(&self, path: &Path) -> Result<Vec<std::path::PathBuf>> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
         }
 
         let ext = path

@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - testing-main
+  pull_request:
+    branches:
+      - main
+      - testing-main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fmt:
+    name: Format Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  test:
+    name: Build, Lint & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run deterministic workspace test suite
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release --locked -p orness-cli
+
+      - name: Smoke test release binary (Unix, offline mock)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="./target/release/orness"
+          "$BIN" --version
+          "$BIN" --help >/dev/null
+          "$BIN" --no-color --provider mock doctor --json >/dev/null
+          "$BIN" --no-color --provider mock eval list --json >/dev/null
+          "$BIN" --no-color profiles --json >/dev/null
+          "$BIN" --no-color config show >/dev/null
+
+      - name: Smoke test release binary (Windows, offline mock)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = ".\target\release\orness.exe"
+          & $bin --version
+          & $bin --help | Out-Null
+          & $bin --no-color --provider mock doctor --json | Out-Null
+          & $bin --no-color --provider mock eval list --json | Out-Null
+          & $bin --no-color profiles --json | Out-Null
+          & $bin --no-color config show | Out-Null
+
+      - name: Validate shell scripts & installer dry-run (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/install.sh
+          bash -n scripts/package-release.sh
+          ./scripts/install.sh --dry-run --version v0.1.0
+
+      - name: Validate PowerShell installer dry-run (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -NoProfile -File scripts/install.ps1 -DryRun -Version v0.1.0
+
+  msrv:
+    name: MSRV 1.85 Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust 1.85.0
+        uses: dtolnay/rust-toolchain@1.85.0
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-1-85
+
+      - name: Check workspace compilation on MSRV 1.85
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Audit Cargo metadata for MSRV 1.85 compliance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          meta = json.loads(
+              subprocess.check_output(["cargo", "metadata", "--format-version", "1"], text=True)
+          )
+          def parse_ver(v: str):
+              parts = [int(p) for p in v.split(".")[:3]]
+              while len(parts) < 3:
+                  parts.append(0)
+              return tuple(parts)
+
+          msrv_limit = (1, 85, 0)
+          declared = 0
+          violations = []
+          for pkg in meta["packages"]:
+              rv = pkg.get("rust_version")
+              if rv:
+                  declared += 1
+                  if parse_ver(rv) > msrv_limit:
+                      violations.append((pkg["name"], pkg["version"], rv))
+
+          print(f"MSRV audit: {len(meta['packages'])} total packages, {declared} declaring rust-version, {len(violations)} exceeding 1.85")
+          if violations:
+              for name, ver, rv in violations:
+                  print(f"  VIOLATION: {name} {ver} requires rust-version {rv}", file=sys.stderr)
+              sys.exit(1)
+          PY

@@ -549,10 +549,10 @@ impl AgentEngine {
             };
 
             let step_ms = step_started.elapsed().as_millis() as u64;
-            if let Some(thinking) = &response.message.thinking
-                && !thinking.is_empty()
-            {
-                thinking_parts.push(thinking.clone());
+            if let Some(thinking) = &response.message.thinking {
+                if !thinking.is_empty() {
+                    thinking_parts.push(thinking.clone());
+                }
             }
 
             let step_prompt = u64::from(
@@ -1221,13 +1221,13 @@ impl AgentEngine {
                                 ) {
                                     loop_guard.record_workspace_mutation();
                                 }
-                                if let Some(unified_diff) = output
-                                    .data
-                                    .get("unified_diff")
-                                    .and_then(serde_json::Value::as_str)
-                                    && let Some(path) =
-                                        output.data.get("path").and_then(serde_json::Value::as_str)
-                                {
+                                if let (Some(unified_diff), Some(path)) = (
+                                    output
+                                        .data
+                                        .get("unified_diff")
+                                        .and_then(serde_json::Value::as_str),
+                                    output.data.get("path").and_then(serde_json::Value::as_str),
+                                ) {
                                     emit(
                                         &events,
                                         AgentEvent::DiffPreview {

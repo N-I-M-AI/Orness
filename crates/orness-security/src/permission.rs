@@ -350,10 +350,10 @@ impl PermissionPolicy {
                     }),
                     ApprovalDecision::AllowSession => {
                         // Destructive actions are never cached as session-wide grants.
-                        if !req.destructive
-                            && let Ok(mut state) = self.state.write()
-                        {
-                            state.session_grants.insert(req.session_scope.clone());
+                        if !req.destructive {
+                            if let Ok(mut state) = self.state.write() {
+                                state.session_grants.insert(req.session_scope.clone());
+                            }
                         }
                         Ok(PermissionGrant {
                             tool_name: req.tool_name.clone(),

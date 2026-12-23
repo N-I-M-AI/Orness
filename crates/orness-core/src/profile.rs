@@ -465,22 +465,22 @@ impl ModelProfileRegistry {
             };
         }
 
-        if profile.id != "generic-local"
-            && let Some(found) = installed.iter().find(|m| {
+        if profile.id != "generic-local" {
+            if let Some(found) = installed.iter().find(|m| {
                 let name_lc = m.name.to_ascii_lowercase();
                 (profile.id == "nim-2-coder"
                     && (name_lc.contains("nim-2") || name_lc.contains("nim2")))
                     || (profile.id == "nim-3-coder"
                         && (name_lc.contains("nim-3") || name_lc.contains("nim3")))
-            })
-        {
-            return ResolvedModel {
-                profile_id: profile.id.clone(),
-                requested: requested.to_string(),
-                backend_model: found.name.clone(),
-                installed: true,
-                pull_hint: None,
-            };
+            }) {
+                return ResolvedModel {
+                    profile_id: profile.id.clone(),
+                    requested: requested.to_string(),
+                    backend_model: found.name.clone(),
+                    installed: true,
+                    pull_hint: None,
+                };
+            }
         }
 
         let is_alias_of_profile = profile.id != "generic-local"

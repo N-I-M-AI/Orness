@@ -454,8 +454,12 @@ mod tests {
             },
         ],
         verification: EvalVerification::Command {
-            command_template: "rustc --edition=2024 --test src/main.rs -o test_bin && ./test_bin"
-                .to_string(),
+            command_template: if cfg!(windows) {
+                "rustc --edition=2024 --test src/main.rs -o test_bin.exe && test_bin.exe"
+                    .to_string()
+            } else {
+                "rustc --edition=2024 --test src/main.rs -o test_bin && ./test_bin".to_string()
+            },
             timeout_secs: 30,
         },
     }

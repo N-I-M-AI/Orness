@@ -257,19 +257,19 @@ impl McpConfig {
                     "mcp.servers.{name}.command must be non-empty and contain no NUL bytes"
                 )));
             }
-            if let Some(secs) = server.timeout_secs
-                && secs < 1
-            {
-                return Err(OrnessError::Config(format!(
-                    "mcp.servers.{name}.timeout_secs must be at least 1"
-                )));
+            if let Some(secs) = server.timeout_secs {
+                if secs < 1 {
+                    return Err(OrnessError::Config(format!(
+                        "mcp.servers.{name}.timeout_secs must be at least 1"
+                    )));
+                }
             }
-            if let Some(cwd) = &server.cwd
-                && cwd.contains('\0')
-            {
-                return Err(OrnessError::Config(format!(
-                    "mcp.servers.{name}.cwd must not contain NUL bytes"
-                )));
+            if let Some(cwd) = &server.cwd {
+                if cwd.contains('\0') {
+                    return Err(OrnessError::Config(format!(
+                        "mcp.servers.{name}.cwd must not contain NUL bytes"
+                    )));
+                }
             }
         }
         Ok(())
@@ -799,34 +799,35 @@ impl OrnessConfig {
                 || c.history_tokens.is_some()
                 || c.response_reserve_tokens.is_some();
 
-            if let Some(window) = c.context_window
-                && !explicit_sub_budget
-            {
-                self.context = self.context.scaled_to(window);
-            } else {
-                if let Some(v) = c.context_window {
-                    self.context.context_window = v;
+            match (c.context_window, explicit_sub_budget) {
+                (Some(window), false) => {
+                    self.context = self.context.scaled_to(window);
                 }
-                if let Some(v) = c.system_tokens {
-                    self.context.system_tokens = v;
-                }
-                if let Some(v) = c.user_tokens {
-                    self.context.user_tokens = v;
-                }
-                if let Some(v) = c.repo_tokens {
-                    self.context.repo_tokens = v;
-                }
-                if let Some(v) = c.tool_definitions_tokens {
-                    self.context.tool_definitions_tokens = v;
-                }
-                if let Some(v) = c.tool_results_tokens {
-                    self.context.tool_results_tokens = v;
-                }
-                if let Some(v) = c.history_tokens {
-                    self.context.history_tokens = v;
-                }
-                if let Some(v) = c.response_reserve_tokens {
-                    self.context.response_reserve_tokens = v;
+                _ => {
+                    if let Some(v) = c.context_window {
+                        self.context.context_window = v;
+                    }
+                    if let Some(v) = c.system_tokens {
+                        self.context.system_tokens = v;
+                    }
+                    if let Some(v) = c.user_tokens {
+                        self.context.user_tokens = v;
+                    }
+                    if let Some(v) = c.repo_tokens {
+                        self.context.repo_tokens = v;
+                    }
+                    if let Some(v) = c.tool_definitions_tokens {
+                        self.context.tool_definitions_tokens = v;
+                    }
+                    if let Some(v) = c.tool_results_tokens {
+                        self.context.tool_results_tokens = v;
+                    }
+                    if let Some(v) = c.history_tokens {
+                        self.context.history_tokens = v;
+                    }
+                    if let Some(v) = c.response_reserve_tokens {
+                        self.context.response_reserve_tokens = v;
+                    }
                 }
             }
         }
@@ -922,30 +923,30 @@ impl OrnessConfig {
 
     /// Applies supported `ORNESS_*` environment variables on top of file configuration.
     pub fn apply_env_overrides(&mut self) -> Result<()> {
-        if let Ok(v) = env::var("ORNESS_MODEL")
-            && !v.trim().is_empty()
-        {
-            self.general.default_model = v;
+        if let Ok(v) = env::var("ORNESS_MODEL") {
+            if !v.trim().is_empty() {
+                self.general.default_model = v;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_PROVIDER")
-            && !v.trim().is_empty()
-        {
-            self.provider.kind = v;
+        if let Ok(v) = env::var("ORNESS_PROVIDER") {
+            if !v.trim().is_empty() {
+                self.provider.kind = v;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_OLLAMA_URL")
-            && !v.trim().is_empty()
-        {
-            self.provider.ollama_url = v;
+        if let Ok(v) = env::var("ORNESS_OLLAMA_URL") {
+            if !v.trim().is_empty() {
+                self.provider.ollama_url = v;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_OPENAI_URL")
-            && !v.trim().is_empty()
-        {
-            self.provider.openai_url = Some(v);
+        if let Ok(v) = env::var("ORNESS_OPENAI_URL") {
+            if !v.trim().is_empty() {
+                self.provider.openai_url = Some(v);
+            }
         }
-        if let Ok(v) = env::var("ORNESS_API_KEY")
-            && !v.trim().is_empty()
-        {
-            self.provider.api_key = Some(v);
+        if let Ok(v) = env::var("ORNESS_API_KEY") {
+            if !v.trim().is_empty() {
+                self.provider.api_key = Some(v);
+            }
         }
         if let Ok(v) = env::var("ORNESS_NO_MCP") {
             let trimmed = v.trim().to_ascii_lowercase();
@@ -953,36 +954,36 @@ impl OrnessConfig {
                 self.mcp.enabled = false;
             }
         }
-        if let Ok(v) = env::var("ORNESS_CONTEXT_WINDOW")
-            && !v.trim().is_empty()
-        {
-            let parsed = v.parse::<u32>().map_err(|e| {
-                OrnessError::Config(format!("invalid ORNESS_CONTEXT_WINDOW '{v}': {e}"))
-            })?;
-            self.context = self.context.scaled_to(parsed);
+        if let Ok(v) = env::var("ORNESS_CONTEXT_WINDOW") {
+            if !v.trim().is_empty() {
+                let parsed = v.parse::<u32>().map_err(|e| {
+                    OrnessError::Config(format!("invalid ORNESS_CONTEXT_WINDOW '{v}': {e}"))
+                })?;
+                self.context = self.context.scaled_to(parsed);
+            }
         }
-        if let Ok(v) = env::var("ORNESS_PERMISSION_MODE")
-            && !v.trim().is_empty()
-        {
-            self.general.permission_mode = v.parse()?;
+        if let Ok(v) = env::var("ORNESS_PERMISSION_MODE") {
+            if !v.trim().is_empty() {
+                self.general.permission_mode = v.parse()?;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_LOG")
-            && !v.trim().is_empty()
-        {
-            self.logging.level = v;
+        if let Ok(v) = env::var("ORNESS_LOG") {
+            if !v.trim().is_empty() {
+                self.logging.level = v;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_MAX_ITERATIONS")
-            && !v.trim().is_empty()
-        {
-            let parsed = v.parse::<u32>().map_err(|e| {
-                OrnessError::Config(format!("invalid ORNESS_MAX_ITERATIONS '{v}': {e}"))
-            })?;
-            self.agent.max_iterations = parsed;
+        if let Ok(v) = env::var("ORNESS_MAX_ITERATIONS") {
+            if !v.trim().is_empty() {
+                let parsed = v.parse::<u32>().map_err(|e| {
+                    OrnessError::Config(format!("invalid ORNESS_MAX_ITERATIONS '{v}': {e}"))
+                })?;
+                self.agent.max_iterations = parsed;
+            }
         }
-        if let Ok(v) = env::var("ORNESS_MEMORY_DB")
-            && !v.trim().is_empty()
-        {
-            self.memory.db_path = Some(PathBuf::from(v));
+        if let Ok(v) = env::var("ORNESS_MEMORY_DB") {
+            if !v.trim().is_empty() {
+                self.memory.db_path = Some(PathBuf::from(v));
+            }
         }
         if let Ok(v) = env::var("ORNESS_NO_MEMORY") {
             let trimmed = v.trim().to_ascii_lowercase();
@@ -1093,7 +1094,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 7)
+        r#"# ORNESS configuration (v0.1.0)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]

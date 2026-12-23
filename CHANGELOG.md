@@ -2,6 +2,25 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 8: Release Packaging, Installers, CI & Final Verification (2026-12-23)
+
+### Added
+- **GitHub Actions CI & Release Workflows (`.github/workflows/`):**
+  - `.github/workflows/ci.yml`: Automated offline-safe CI on pushes (`main`, `testing-main`) and PRs across `ubuntu-latest`, `macos-latest`, and `windows-latest` running `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --locked -p orness-cli`, offline `--provider mock` release smoke checks, installer `--dry-run` checks, and an explicit Rust `1.85.0` MSRV compile + `cargo metadata` audit job.
+  - `.github/workflows/release.yml`: Triggered on `v*` tags and `workflow_dispatch`, building locked release binaries for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-pc-windows-msvc`, packaging `.tar.gz` / `.zip` archives with `LICENSE`, `README.md`, and `orness.example.toml`, generating and self-verifying `SHA256SUMS.txt`, and publishing GitHub Release artifacts.
+- **Cross-Platform Install & Local Packaging Scripts (`scripts/`):**
+  - `scripts/install.sh`: macOS & Linux Bash installer (`set -euo pipefail`) with OS/arch auto-detection, `--version`, `--install-dir`, `--repo`, offline `--dry-run`, mandatory SHA-256 verification against `SHA256SUMS.txt`, and clean temporary directory teardown; never downloads model weights automatically.
+  - `scripts/install.ps1`: Windows (`x86_64-pc-windows-msvc`) PowerShell installer with `-Version`, `-InstallDir`, `-Repo`, offline `-DryRun`, and `Get-FileHash -Algorithm SHA256` verification against `SHA256SUMS.txt`; never downloads model weights automatically.
+  - `scripts/package-release.sh`: Reproducible local release packager building `cargo build --release --locked -p orness-cli`, packaging `.tar.gz`/`.zip` + `SHA256SUMS.txt` into gitignored `target/release-dist/`, and verifying archive contents and checksum integrity.
+- **Final Deterministic Release Integration Suite (`crates/orness-cli/tests/phase8_release_tests.rs`):**
+  - Added 5 deterministic offline tests verifying `--version` / `--help`, offline `--provider mock` subcommands (`doctor --json`, `models --json`, `profiles --json`, `eval list --json`, secret-redacted `config show`), root `orness.example.toml` + built-in `OrnessConfig::example_toml()` parsing/validation, CI/release/installer invariants (including zero automatic `ollama pull` execution), and Unix `scripts/install.sh --dry-run` cleanliness.
+  - Total deterministic offline workspace test suite expanded to **106 passed, 0 failed** across all 13 crates (MSRV 1.85 audit: 310 resolved packages, 236 declaring `rust-version`, 0 exceeding `1.85`).
+
+### Changed
+- Added MSRV-1.85-safe `[profile.release]` (`opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`) to root `Cargo.toml`, keeping default unwind semantics so `orness-tui`'s RAII `TerminalGuard` cleanly restores terminals on unwind.
+- Updated `MockProvider` health version to `"mock-phase8"`, refreshed v0.1.0 release banners in `orness-tui`, `orness-cli`, and `orness-core`, and polished all project documentation (`README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `CHANGELOG.md`, `SECURITY.md`, `AGENTS.md`, `CONTRIBUTING.md`, `RESUME.md`, and `orness.example.toml`).
+- Verified the stripped release binary (`target/release/orness`, 18 MB; `orness-v0.1.0-aarch64-apple-darwin.tar.gz`, 6.4 MB) both offline (`--provider mock`) and live against local Ollama `v0.40.25` serving `hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M` (`doctor`, `models`, single-shot read-only streaming chat at `19.7 tok/s`).
+
 ## [0.1.0] — Phase 7: Evaluation, Optimization & Real NIM-2 Testing (2026-12-23)
 
 ### Added

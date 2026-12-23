@@ -91,13 +91,13 @@ impl MemoryStore {
     /// Opens or creates a SQLite database at `path`, ensuring parent directories and schema exist.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
         }
         let conn = Connection::open(path).map_err(|err| {
             OrnessError::Memory(format!(

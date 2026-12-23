@@ -142,7 +142,7 @@ pub async fn run_interactive(
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 7 (Line REPL · Ratatui TUI available on interactive TTY)"),
+        theme.muted("v0.1.0 · Line REPL (Ratatui TUI available on interactive TTY)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {
@@ -395,11 +395,12 @@ async fn run_turn(
 
     if !session.stream {
         let resp = provider.chat(request, cancel).await?;
-        if session.show_thinking
-            && let Some(thinking) = &resp.message.thinking
-            && !thinking.is_empty()
-        {
-            println!("{}", theme.muted(&format!("<think>\n{thinking}\n</think>")));
+        if session.show_thinking {
+            if let Some(thinking) = &resp.message.thinking {
+                if !thinking.is_empty() {
+                    println!("{}", theme.muted(&format!("<think>\n{thinking}\n</think>")));
+                }
+            }
         }
         println!("{}", resp.message.content);
         print_telemetry(&resp.meta, session, theme);
@@ -1143,12 +1144,12 @@ fn handle_memory_command(input: &str, session: &ChatSession, theme: Theme) {
                                 health.session_count,
                                 health.memory_count
                             );
-                            if let Ok(mems) = guard.list_memories(&session.workspace_root, 10)
-                                && !mems.is_empty()
-                            {
-                                println!("  workspace memories:");
-                                for m in mems {
-                                    println!("    - {}: {}", theme.text(&m.key), m.value);
+                            if let Ok(mems) = guard.list_memories(&session.workspace_root, 10) {
+                                if !mems.is_empty() {
+                                    println!("  workspace memories:");
+                                    for m in mems {
+                                        println!("    - {}: {}", theme.text(&m.key), m.value);
+                                    }
                                 }
                             }
                         }

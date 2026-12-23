@@ -1,8 +1,21 @@
 # Security Policy
 
-## Phase 7 Scope & Controls
+## Phase 8 Release & Supply-Chain Controls
 
-In **Phase 7**, ORNESS adds the reproducible isolated multi-language evaluation harness (`orness-eval`) and `orness eval` CLI along with small-model parser/context/loop optimizations while preserving and extending all Phase 1–6 application-layer security invariants:
+In **Phase 8 (v0.1.0 release)**, ORNESS ships cross-platform CI, release packaging, and installers while preserving all Phase 1–7 application-layer security invariants:
+
+- **Installer & archive integrity (`scripts/install.sh`, `scripts/install.ps1`, `scripts/package-release.sh`):**
+  - Every prebuilt release archive (`.tar.gz` / `.zip`) is paired with `SHA256SUMS.txt` generated and self-verified in CI and local packaging.
+  - Both `scripts/install.sh` and `scripts/install.ps1` verify the downloaded archive's SHA-256 digest against `SHA256SUMS.txt` and fail closed if the entry is missing or mismatched.
+  - `--dry-run` / `-DryRun` modes operate 100% offline without modifying files or executing network downloads.
+  - Installers and CI workflows **never** pull AI model weights automatically (`ollama pull` is strictly user-initiated).
+- **Least-privilege GitHub Actions workflows (`.github/workflows/`):**
+  - `ci.yml` runs with `permissions: contents: read` and executes only deterministic offline tests and builds (`--locked` release builds, MSRV `1.85.0` check + `cargo metadata` audit).
+  - `release.yml` restricts `permissions: contents: write` solely to the final `publish` job on `v*` tag pushes; build jobs run with `contents: read`.
+
+## Application-Layer Runtime Security Controls (Phases 1–7)
+
+ORNESS enforces the following **application-layer** controls across all 13 workspace crates:
 
 - **Isolated evaluation workspaces & approval guards (`orness-eval`):**
   - Every `(task, variant)` evaluation run materializes a fresh ephemeral `tempfile::TempDir` workspace enforced through `WorkspacePolicy` (blocking path traversal and sensitive paths during both Raw file extraction and ORNESS tool execution).
@@ -45,9 +58,9 @@ In **Phase 7**, ORNESS adds the reproducible isolated multi-language evaluation 
 - **No automatic downloads & explicit network traffic:** ORNESS never runs `ollama pull` automatically. Model routing never pulls missing models silently. Network traffic goes solely to the configured inference endpoint (`--provider mock` operates with zero network traffic).
 - **Memory safety:** All 13 workspace crates enforce `#![forbid(unsafe_code)]` and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
 
-## Future Phases (Phase 8+)
+## Future Security Hardening (Post-v0.1.0)
 
-Release packaging, cross-platform installers, and CI release binaries (Phase 8) are scheduled after maintainer approval.
+OS-level sandboxing (e.g., Seatbelt, seccomp/Landlock, or container isolation) is **not** implemented in v0.1.0 and is never claimed. Any future OS-level isolation will be explicitly documented only after implementation and verification.
 
 ## Reporting Vulnerabilities
 

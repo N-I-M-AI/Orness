@@ -204,19 +204,19 @@ pub async fn probe_toolchains(cancel: CancellationToken) -> ToolchainMatrix {
 
 async fn probe_python(cancel: &CancellationToken) -> (ToolchainStatus, Option<String>) {
     for bin in ["python3", "python"] {
-        if let Some(ver) = probe_version(bin, &["--version"], cancel).await
-            && ver.to_ascii_lowercase().contains("python 3")
-        {
-            return (
-                ToolchainStatus {
-                    language: EvalLanguage::Python,
-                    available: true,
-                    binary: Some(bin.to_string()),
-                    version: Some(ver),
-                    note: None,
-                },
-                Some(bin.to_string()),
-            );
+        if let Some(ver) = probe_version(bin, &["--version"], cancel).await {
+            if ver.to_ascii_lowercase().contains("python 3") {
+                return (
+                    ToolchainStatus {
+                        language: EvalLanguage::Python,
+                        available: true,
+                        binary: Some(bin.to_string()),
+                        version: Some(ver),
+                        note: None,
+                    },
+                    Some(bin.to_string()),
+                );
+            }
         }
     }
     (
@@ -296,17 +296,19 @@ async fn probe_typescript(
         );
     }
 
-    if node_available && let Some(tsc_ver) = probe_version("tsc", &["--version"], cancel).await {
-        return (
-            ToolchainStatus {
-                language: EvalLanguage::TypeScript,
-                available: true,
-                binary: Some("tsc+node".to_string()),
-                version: Some(tsc_ver),
-                note: None,
-            },
-            TypeScriptRunner::TscAndNode,
-        );
+    if node_available {
+        if let Some(tsc_ver) = probe_version("tsc", &["--version"], cancel).await {
+            return (
+                ToolchainStatus {
+                    language: EvalLanguage::TypeScript,
+                    available: true,
+                    binary: Some("tsc+node".to_string()),
+                    version: Some(tsc_ver),
+                    note: None,
+                },
+                TypeScriptRunner::TscAndNode,
+            );
+        }
     }
 
     (

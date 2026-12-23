@@ -101,13 +101,13 @@ impl WorkspacePolicy {
         if std::fs::symlink_metadata(&candidate).is_err() {
             self.verify_existing_ancestors(&candidate, raw)?;
 
-            if let Ok(rel) = normalized.strip_prefix(&self.root)
-                && self.is_sensitive(rel)
-            {
-                return Err(OrnessError::WorkspaceBoundary {
-                    path: PathBuf::from(raw),
-                    reason: "access to sensitive file or directory is blocked".to_string(),
-                });
+            if let Ok(rel) = normalized.strip_prefix(&self.root) {
+                if self.is_sensitive(rel) {
+                    return Err(OrnessError::WorkspaceBoundary {
+                        path: PathBuf::from(raw),
+                        reason: "access to sensitive file or directory is blocked".to_string(),
+                    });
+                }
             }
 
             return Err(OrnessError::Io {
@@ -447,13 +447,14 @@ impl WorkspacePolicy {
                         reason: "resolved symlink escapes workspace root".to_string(),
                     });
                 }
-                if let Ok(canon_rel) = canon.strip_prefix(&self.root)
-                    && self.is_sensitive(canon_rel)
-                {
-                    return Err(OrnessError::WorkspaceBoundary {
-                        path: canon_rel.to_path_buf(),
-                        reason: "git access to sensitive file or directory is blocked".to_string(),
-                    });
+                if let Ok(canon_rel) = canon.strip_prefix(&self.root) {
+                    if self.is_sensitive(canon_rel) {
+                        return Err(OrnessError::WorkspaceBoundary {
+                            path: canon_rel.to_path_buf(),
+                            reason: "git access to sensitive file or directory is blocked"
+                                .to_string(),
+                        });
+                    }
                 }
             }
         } else {

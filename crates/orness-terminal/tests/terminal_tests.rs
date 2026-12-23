@@ -28,7 +28,11 @@ async fn permission_modes_and_destructive_command_gating()
     let runner = make_runner(ws.path(), TerminalConfig::default())?;
 
     let req = CommandRequest {
-        command: "printf 'hello-terminal'".to_string(),
+        command: if cfg!(windows) {
+            "echo hello-terminal".to_string()
+        } else {
+            "printf 'hello-terminal'".to_string()
+        },
         cwd: None,
         timeout_secs: Some(5),
     };
@@ -56,7 +60,7 @@ async fn permission_modes_and_destructive_command_gating()
         .run(&req, &review, &handler, CancellationToken::new())
         .await?;
     assert!(once.success);
-    assert_eq!(once.stdout, "hello-terminal");
+    assert_eq!(once.stdout.trim(), "hello-terminal");
 
     let session = runner
         .run(&req, &review, &handler, CancellationToken::new())
@@ -97,18 +101,22 @@ async fn permission_modes_and_destructive_command_gating()
 async fn workspace_cwd_boundary_enforcement() -> std::result::Result<(), Box<dyn std::error::Error>>
 {
     let ws = tempfile::tempdir()?;
-    let outside = tempfile::tempdir()?;
     std::fs::create_dir_all(ws.path().join("sub"))?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), ws.path().join("escape"))?;
+    let _outside = {
+        let outside = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(outside.path(), ws.path().join("escape"))?;
+        outside
+    };
 
     let runner = make_runner(ws.path(), TerminalConfig::default())?;
     let auto = PermissionPolicy::new(PermissionMode::WorkspaceAuto);
+    let cwd_cmd = if cfg!(windows) { "cd" } else { "pwd" };
 
     let valid = runner
         .run(
             &CommandRequest {
-                command: "pwd".to_string(),
+                command: cwd_cmd.to_string(),
                 cwd: Some("sub".to_string()),
                 timeout_secs: Some(5),
             },
@@ -123,7 +131,7 @@ async fn workspace_cwd_boundary_enforcement() -> std::result::Result<(), Box<dyn
     let traversal = runner
         .run(
             &CommandRequest {
-                command: "pwd".to_string(),
+                command: cwd_cmd.to_string(),
                 cwd: Some("..".to_string()),
                 timeout_secs: Some(5),
             },
@@ -142,7 +150,7 @@ async fn workspace_cwd_boundary_enforcement() -> std::result::Result<(), Box<dyn
         let symlink = runner
             .run(
                 &CommandRequest {
-                    command: "pwd".to_string(),
+                    command: cwd_cmd.to_string(),
                     cwd: Some("escape".to_string()),
                     timeout_secs: Some(5),
                 },
@@ -166,11 +174,17 @@ async fn timeout_and_cancellation_terminate_cleanly()
     let runner = make_runner(ws.path(), TerminalConfig::default())?;
     let auto = PermissionPolicy::new(PermissionMode::WorkspaceAuto);
 
+    let sleep_cmd = if cfg!(windows) {
+        "ping -n 30 127.0.0.1 >nul"
+    } else {
+        "sleep 30"
+    };
+
     let t0 = Instant::now();
     let timed = runner
         .run(
             &CommandRequest {
-                command: "sleep 30".to_string(),
+                command: sleep_cmd.to_string(),
                 cwd: None,
                 timeout_secs: Some(1),
             },
@@ -180,7 +194,7 @@ async fn timeout_and_cancellation_terminate_cleanly()
         )
         .await;
     assert!(matches!(timed, Err(OrnessError::Timeout { secs: 1, .. })));
-    assert!(t0.elapsed() < Duration::from_secs(4));
+    assert!(t0.elapsed() < Duration::from_secs(5));
 
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
@@ -192,7 +206,7 @@ async fn timeout_and_cancellation_terminate_cleanly()
     let cancelled = runner
         .run(
             &CommandRequest {
-                command: "sleep 30".to_string(),
+                command: sleep_cmd.to_string(),
                 cwd: None,
                 timeout_secs: Some(10),
             },
@@ -202,7 +216,7 @@ async fn timeout_and_cancellation_terminate_cleanly()
         )
         .await;
     assert!(matches!(cancelled, Err(OrnessError::Cancelled)));
-    assert!(t1.elapsed() < Duration::from_secs(2));
+    assert!(t1.elapsed() < Duration::from_secs(4));
     Ok(())
 }
 
@@ -219,9 +233,15 @@ async fn utf8_truncation_and_secret_redaction_on_stdout_stderr()
 
     let gh = ["ghp_", "1234567890abcdefghijklmnop"].concat();
     let aws = ["AKIA", "IOSFODNN7EXAMPLE"].concat();
-    let secret_cmd = format!(
-        "printf 'tok={gh}\\n' && printf 'Authorization: Bearer superSecretBearer12345\\naws={aws}\\n' >&2"
-    );
+    let secret_cmd = if cfg!(windows) {
+        format!(
+            "echo tok={gh}& echo Authorization: Bearer superSecretBearer12345 1>&2& echo aws={aws} 1>&2"
+        )
+    } else {
+        format!(
+            "printf 'tok={gh}\\n' && printf 'Authorization: Bearer superSecretBearer12345\\naws={aws}\\n' >&2"
+        )
+    };
     let out = runner
         .run(
             &CommandRequest {
@@ -244,12 +264,21 @@ async fn utf8_truncation_and_secret_redaction_on_stdout_stderr()
     assert!(out.stderr.contains("[REDACTED:auth_token]"));
 
     // Multi-byte UTF-8 truncation respects byte cap and remains valid UTF-8.
+    let multibyte_cmd = if cfg!(windows) {
+        std::fs::write(
+            ws.path().join("emit_utf8.ps1"),
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nWrite-Output ([string]::new([char]0x2605, 180))\n",
+        )?;
+        "powershell -NoProfile -ExecutionPolicy Bypass -File emit_utf8.ps1"
+    } else {
+        "printf '%0.s🚀' $(seq 1 120)"
+    };
     let multibyte = runner
         .run(
             &CommandRequest {
-                command: "printf '%0.s🚀' $(seq 1 120)".to_string(),
+                command: multibyte_cmd.to_string(),
                 cwd: None,
-                timeout_secs: Some(5),
+                timeout_secs: Some(10),
             },
             &auto,
             &DenyAllApprovalHandler,

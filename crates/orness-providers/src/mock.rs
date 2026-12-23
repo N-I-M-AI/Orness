@@ -149,14 +149,11 @@ impl MockProvider {
             .map(|m| m.estimated_tokens())
             .fold(0_u32, u32::saturating_add);
         let reply = format!(
-            "[MOCK] Deterministic Phase 7 response for model '{}'. Received: \"{}\". \
-             Phase 7 adds the reproducible isolated multi-language evaluation harness (orness-eval & `orness eval`), \
-             small-model tool-calling & context optimizations validated on live local NIM-2 Coder 7B, \
-             streaming inference across Ollama and OpenAI-compatible/llama.cpp/LM Studio/vLLM providers, \
-             model profiles & deterministic task-based routing, planning & review modes, bounded test-driven repair, \
-             MCP JSON-RPC stdio client with strict approval gating, targeted file editing with diffs/undo, \
-             permission modes, secret redaction, managed command execution, Git operations, Tree-sitter indexing, \
-             compaction, ORNESS.md, SQLite memory, and the interactive Ratatui TUI.",
+            "[MOCK] Deterministic v0.1.0 (Phase 8 release) response for model '{}'. Received: \"{}\". \
+             ORNESS v0.1.0 includes streaming inference across Ollama and OpenAI-compatible/llama.cpp/LM Studio/vLLM providers, \
+             verified NIM model profiles & deterministic task-based routing, bounded agent loop with 15 built-in tools & MCP stdio client, \
+             strictly read-only planning & review modes, bounded test-driven repair, Tree-sitter indexing & compaction, \
+             ORNESS.md & redacted SQLite memory, Ratatui TUI, and the isolated multi-language evaluation harness (`orness eval`).",
             request.model, last_user
         );
         let completion_tokens = estimate_tokens(&reply);
@@ -197,7 +194,7 @@ impl InferenceProvider for MockProvider {
             provider_name: self.display_name().to_string(),
             endpoint: self.endpoint().to_string(),
             reachable: true,
-            version: Some("mock-phase7".to_string()),
+            version: Some("mock-phase8".to_string()),
             latency_ms: Some(0),
             model_count: Some(self.models.len()),
             error: None,
