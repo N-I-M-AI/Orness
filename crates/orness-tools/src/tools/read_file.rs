@@ -83,13 +83,13 @@ impl Tool for ReadFileTool {
             .and_then(Value::as_u64)
             .map(|n| n as usize);
 
-        if let Some(end) = requested_end
-            && end < start_line
-        {
-            return Err(OrnessError::ToolValidation {
-                tool: self.name().to_string(),
-                message: format!("end_line ({end}) must be >= start_line ({start_line})"),
-            });
+        if let Some(end) = requested_end {
+            if end < start_line {
+                return Err(OrnessError::ToolValidation {
+                    tool: self.name().to_string(),
+                    message: format!("end_line ({end}) must be >= start_line ({start_line})"),
+                });
+            }
         }
 
         let resolved = ctx.policy.resolve_existing_path(&raw_path)?;
@@ -164,13 +164,13 @@ fn read_file_blocking(
             message: format!("'{rel_display}' appears to be a binary file (NUL byte detected)"),
         });
     }
-    if let Err(utf8_err) = std::str::from_utf8(&probe)
-        && utf8_err.error_len().is_some()
-    {
-        return Err(OrnessError::ToolExecution {
-            tool: tool_name.to_string(),
-            message: format!("'{rel_display}' appears to be binary or non-UTF-8 text"),
-        });
+    if let Err(utf8_err) = std::str::from_utf8(&probe) {
+        if utf8_err.error_len().is_some() {
+            return Err(OrnessError::ToolExecution {
+                tool: tool_name.to_string(),
+                message: format!("'{rel_display}' appears to be binary or non-UTF-8 text"),
+            });
+        }
     }
 
     file.seek(SeekFrom::Start(0))

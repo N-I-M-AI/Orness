@@ -80,69 +80,69 @@ fn validate_value(
                 let Some(s) = value.as_str() else {
                     return Err(type_error(tool_name, path, "string", value));
                 };
-                if let Some(min_len) = schema.get("minLength").and_then(Value::as_u64)
-                    && (s.chars().count() as u64) < min_len
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!(
-                            "parameter '{path}' must have length >= {min_len}, got {}",
-                            s.chars().count()
-                        ),
-                    });
+                if let Some(min_len) = schema.get("minLength").and_then(Value::as_u64) {
+                    if (s.chars().count() as u64) < min_len {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!(
+                                "parameter '{path}' must have length >= {min_len}, got {}",
+                                s.chars().count()
+                            ),
+                        });
+                    }
                 }
-                if let Some(max_len) = schema.get("maxLength").and_then(Value::as_u64)
-                    && (s.chars().count() as u64) > max_len
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!(
-                            "parameter '{path}' must have length <= {max_len}, got {}",
-                            s.chars().count()
-                        ),
-                    });
+                if let Some(max_len) = schema.get("maxLength").and_then(Value::as_u64) {
+                    if (s.chars().count() as u64) > max_len {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!(
+                                "parameter '{path}' must have length <= {max_len}, got {}",
+                                s.chars().count()
+                            ),
+                        });
+                    }
                 }
             }
             "integer" => {
                 let Some(n) = value.as_i64() else {
                     return Err(type_error(tool_name, path, "integer", value));
                 };
-                if let Some(min) = schema.get("minimum").and_then(Value::as_i64)
-                    && n < min
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!("parameter '{path}' must be >= {min}, got {n}"),
-                    });
+                if let Some(min) = schema.get("minimum").and_then(Value::as_i64) {
+                    if n < min {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!("parameter '{path}' must be >= {min}, got {n}"),
+                        });
+                    }
                 }
-                if let Some(max) = schema.get("maximum").and_then(Value::as_i64)
-                    && n > max
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!("parameter '{path}' must be <= {max}, got {n}"),
-                    });
+                if let Some(max) = schema.get("maximum").and_then(Value::as_i64) {
+                    if n > max {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!("parameter '{path}' must be <= {max}, got {n}"),
+                        });
+                    }
                 }
             }
             "number" => {
                 let Some(n) = value.as_f64() else {
                     return Err(type_error(tool_name, path, "number", value));
                 };
-                if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
-                    && n < min
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!("parameter '{path}' must be >= {min}, got {n}"),
-                    });
+                if let Some(min) = schema.get("minimum").and_then(Value::as_f64) {
+                    if n < min {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!("parameter '{path}' must be >= {min}, got {n}"),
+                        });
+                    }
                 }
-                if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
-                    && n > max
-                {
-                    return Err(OrnessError::ToolValidation {
-                        tool: tool_name.to_string(),
-                        message: format!("parameter '{path}' must be <= {max}, got {n}"),
-                    });
+                if let Some(max) = schema.get("maximum").and_then(Value::as_f64) {
+                    if n > max {
+                        return Err(OrnessError::ToolValidation {
+                            tool: tool_name.to_string(),
+                            message: format!("parameter '{path}' must be <= {max}, got {n}"),
+                        });
+                    }
                 }
             }
             "boolean" => {
@@ -170,18 +170,18 @@ fn validate_value(
         }
     }
 
-    if let Some(allowed) = schema.get("enum").and_then(Value::as_array)
-        && !allowed.contains(value)
-    {
-        let opts = allowed
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(OrnessError::ToolValidation {
-            tool: tool_name.to_string(),
-            message: format!("parameter '{path}' must be one of [{opts}], got {value}"),
-        });
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
+        if !allowed.contains(value) {
+            let opts = allowed
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(OrnessError::ToolValidation {
+                tool: tool_name.to_string(),
+                message: format!("parameter '{path}' must be one of [{opts}], got {value}"),
+            });
+        }
     }
 
     Ok(())

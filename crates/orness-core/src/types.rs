@@ -237,47 +237,47 @@ impl GenerationParams {
 
     /// Validates parameter ranges before sending a request.
     pub fn validate(&self) -> Result<()> {
-        if let Some(t) = self.temperature
-            && (!(0.0..=2.0).contains(&t) || !t.is_finite())
-        {
-            return Err(OrnessError::InvalidArgument(format!(
-                "temperature must be between 0.0 and 2.0, got {t}"
-            )));
+        if let Some(t) = self.temperature {
+            if !(0.0..=2.0).contains(&t) || !t.is_finite() {
+                return Err(OrnessError::InvalidArgument(format!(
+                    "temperature must be between 0.0 and 2.0, got {t}"
+                )));
+            }
         }
-        if let Some(top_p) = self.top_p
-            && (!(0.0..=1.0).contains(&top_p) || !top_p.is_finite())
-        {
-            return Err(OrnessError::InvalidArgument(format!(
-                "top_p must be between 0.0 and 1.0, got {top_p}"
-            )));
+        if let Some(top_p) = self.top_p {
+            if !(0.0..=1.0).contains(&top_p) || !top_p.is_finite() {
+                return Err(OrnessError::InvalidArgument(format!(
+                    "top_p must be between 0.0 and 1.0, got {top_p}"
+                )));
+            }
         }
-        if let Some(min_p) = self.min_p
-            && (!(0.0..=1.0).contains(&min_p) || !min_p.is_finite())
-        {
-            return Err(OrnessError::InvalidArgument(format!(
-                "min_p must be between 0.0 and 1.0, got {min_p}"
-            )));
+        if let Some(min_p) = self.min_p {
+            if !(0.0..=1.0).contains(&min_p) || !min_p.is_finite() {
+                return Err(OrnessError::InvalidArgument(format!(
+                    "min_p must be between 0.0 and 1.0, got {min_p}"
+                )));
+            }
         }
-        if let Some(rp) = self.repeat_penalty
-            && (rp < 0.0 || !rp.is_finite())
-        {
-            return Err(OrnessError::InvalidArgument(format!(
-                "repeat_penalty must be non-negative, got {rp}"
-            )));
+        if let Some(rp) = self.repeat_penalty {
+            if rp < 0.0 || !rp.is_finite() {
+                return Err(OrnessError::InvalidArgument(format!(
+                    "repeat_penalty must be non-negative, got {rp}"
+                )));
+            }
         }
-        if let Some(max_tokens) = self.max_tokens
-            && max_tokens == 0
-        {
-            return Err(OrnessError::InvalidArgument(
-                "max_tokens must be greater than 0".to_string(),
-            ));
+        if let Some(max_tokens) = self.max_tokens {
+            if max_tokens == 0 {
+                return Err(OrnessError::InvalidArgument(
+                    "max_tokens must be greater than 0".to_string(),
+                ));
+            }
         }
-        if let Some(num_ctx) = self.num_ctx
-            && num_ctx < 512
-        {
-            return Err(OrnessError::InvalidArgument(format!(
-                "num_ctx must be at least 512 tokens, got {num_ctx}"
-            )));
+        if let Some(num_ctx) = self.num_ctx {
+            if num_ctx < 512 {
+                return Err(OrnessError::InvalidArgument(format!(
+                    "num_ctx must be at least 512 tokens, got {num_ctx}"
+                )));
+            }
         }
         Ok(())
     }

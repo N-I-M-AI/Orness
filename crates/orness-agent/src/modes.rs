@@ -266,23 +266,23 @@ pub fn parse_structured_plan(goal: &str, markdown: &str) -> StructuredPlan {
         }
 
         // Parse numbered step lines like "1. Edit `src/lib.rs` — add helper"
-        if let Some((num, rest)) = parse_numbered_item(line)
-            && matches!(section, Section::Steps | Section::None)
-        {
-            let files = extract_backtick_paths(rest);
-            for f in &files {
-                if !affected_files.contains(f) {
-                    affected_files.push(f.clone());
+        if matches!(section, Section::Steps | Section::None) {
+            if let Some((num, rest)) = parse_numbered_item(line) {
+                let files = extract_backtick_paths(rest);
+                for f in &files {
+                    if !affected_files.contains(f) {
+                        affected_files.push(f.clone());
+                    }
                 }
+                let (title, details) = split_title_and_details(rest);
+                steps.push(PlanStep {
+                    number: num,
+                    title,
+                    affected_files: files,
+                    details,
+                });
+                continue;
             }
-            let (title, details) = split_title_and_details(rest);
-            steps.push(PlanStep {
-                number: num,
-                title,
-                affected_files: files,
-                details,
-            });
-            continue;
         }
 
         let item = strip_bullet(line);
@@ -433,7 +433,7 @@ pub async fn collect_review_context(
                 }
                 Ok(_) if !staged => {
                     // Working tree clean; check staged diff as helpful fallback.
-                    if let Ok(staged_out) = client
+                    match client
                         .diff(
                             &GitDiffRequest {
                                 staged: true,
@@ -442,12 +442,14 @@ pub async fn collect_review_context(
                             cancel,
                         )
                         .await
-                        && !staged_out.diff.trim().is_empty()
                     {
-                        blocks.push("[working tree clean; inspecting staged diff]".to_string());
-                        blocks.push(staged_out.diff);
-                    } else {
-                        blocks.push("[no unstaged or staged git diff detected]".to_string());
+                        Ok(staged_out) if !staged_out.diff.trim().is_empty() => {
+                            blocks.push("[working tree clean; inspecting staged diff]".to_string());
+                            blocks.push(staged_out.diff);
+                        }
+                        _ => {
+                            blocks.push("[no unstaged or staged git diff detected]".to_string());
+                        }
                     }
                 }
                 Ok(_) => {

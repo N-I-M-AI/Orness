@@ -195,31 +195,32 @@ impl Tool for WriteFileTool {
         }
 
         let prepared = prepare_write(self.name(), &args, ctx)?;
-        if let Some(parent) = prepared.abs_path.parent()
-            && !parent.exists()
-        {
-            if !prepared.create_dirs {
-                return Err(OrnessError::Io {
+        if let Some(parent) = prepared.abs_path.parent() {
+            if !parent.exists() {
+                if !prepared.create_dirs {
+                    return Err(OrnessError::Io {
+                        path: parent.to_path_buf(),
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "parent directory does not exist and create_dirs=false",
+                        ),
+                    });
+                }
+                std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
                     path: parent.to_path_buf(),
-                    source: std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "parent directory does not exist and create_dirs=false",
-                    ),
-                });
-            }
-            std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-            let canon_parent = std::fs::canonicalize(parent).map_err(|source| OrnessError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-            if !canon_parent.starts_with(ctx.policy.root()) {
-                return Err(OrnessError::WorkspaceBoundary {
-                    path: canon_parent,
-                    reason: "created parent directory escaped workspace root".to_string(),
-                });
+                    source,
+                })?;
+                let canon_parent =
+                    std::fs::canonicalize(parent).map_err(|source| OrnessError::Io {
+                        path: parent.to_path_buf(),
+                        source,
+                    })?;
+                if !canon_parent.starts_with(ctx.policy.root()) {
+                    return Err(OrnessError::WorkspaceBoundary {
+                        path: canon_parent,
+                        reason: "created parent directory escaped workspace root".to_string(),
+                    });
+                }
             }
         }
 

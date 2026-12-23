@@ -133,13 +133,14 @@ impl UndoHistory {
 
         let restored = match &record.previous_content {
             Some(prev) => {
-                if let Some(parent) = resolved.absolute.parent()
-                    && !parent.exists()
-                    && let Err(source) = std::fs::create_dir_all(parent)
-                {
-                    let path = parent.to_path_buf();
-                    self.records.push(record);
-                    return Err(OrnessError::Io { path, source });
+                if let Some(parent) = resolved.absolute.parent() {
+                    if !parent.exists() {
+                        if let Err(source) = std::fs::create_dir_all(parent) {
+                            let path = parent.to_path_buf();
+                            self.records.push(record);
+                            return Err(OrnessError::Io { path, source });
+                        }
+                    }
                 }
                 if let Err(err) = atomic_write_string(&resolved.absolute, prev) {
                     self.records.push(record);
@@ -151,12 +152,12 @@ impl UndoHistory {
                 }
             }
             None => {
-                if resolved.absolute.exists()
-                    && let Err(source) = std::fs::remove_file(&resolved.absolute)
-                {
-                    let path = resolved.absolute;
-                    self.records.push(record);
-                    return Err(OrnessError::Io { path, source });
+                if resolved.absolute.exists() {
+                    if let Err(source) = std::fs::remove_file(&resolved.absolute) {
+                        let path = resolved.absolute;
+                        self.records.push(record);
+                        return Err(OrnessError::Io { path, source });
+                    }
                 }
                 "removed newly created file".to_string()
             }

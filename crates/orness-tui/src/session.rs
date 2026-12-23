@@ -341,10 +341,10 @@ impl ChatSession {
             updated_at: now_unix_secs(),
         };
 
-        if let Ok(mut guard) = store_arc.lock()
-            && let Err(err) = guard.save_session(&record, &self.history)
-        {
-            warn!(session_id = %self.session_id, error = %err, "failed to persist session to SQLite");
+        if let Ok(mut guard) = store_arc.lock() {
+            if let Err(err) = guard.save_session(&record, &self.history) {
+                warn!(session_id = %self.session_id, error = %err, "failed to persist session to SQLite");
+            }
         }
     }
 

@@ -448,11 +448,12 @@ impl InferenceProvider for OpenAiCompatProvider {
             .send()
             .await;
 
-        if let Ok(resp) = direct
-            && resp.status().is_success()
-            && let Ok(entry) = resp.json::<OpenAiModelEntry>().await
-        {
-            return Ok(model_entry_to_info(entry));
+        if let Ok(resp) = direct {
+            if resp.status().is_success() {
+                if let Ok(entry) = resp.json::<OpenAiModelEntry>().await {
+                    return Ok(model_entry_to_info(entry));
+                }
+            }
         }
 
         let models = self.list_models().await?;
@@ -599,11 +600,11 @@ impl InferenceProvider for OpenAiCompatProvider {
                 if line_buf.last() == Some(&b'\r') {
                     line_buf.pop();
                 }
-                if let Ok(line) = std::str::from_utf8(&line_buf)
-                    && let Some(rest) = line.strip_prefix("data:")
-                {
-                    let payload_line = rest.strip_prefix(' ').unwrap_or(rest);
-                    event_data_lines.push(payload_line.to_string());
+                if let Ok(line) = std::str::from_utf8(&line_buf) {
+                    if let Some(rest) = line.strip_prefix("data:") {
+                        let payload_line = rest.strip_prefix(' ').unwrap_or(rest);
+                        event_data_lines.push(payload_line.to_string());
+                    }
                 }
             }
             if !event_data_lines.is_empty() {
@@ -705,10 +706,10 @@ impl SseStreamState {
         }
 
         self.saw_any_frame = true;
-        if let Some(model) = chunk.model
-            && !model.is_empty()
-        {
-            self.model = model;
+        if let Some(model) = chunk.model {
+            if !model.is_empty() {
+                self.model = model;
+            }
         }
         if let Some(usage) = chunk.usage {
             self.usage = TokenUsage {
@@ -720,25 +721,26 @@ impl SseStreamState {
         for choice in chunk.choices {
             if let Some(delta) = choice.delta {
                 let reasoning = delta.reasoning_content.or(delta.reasoning);
-                if let Some(think) = reasoning
-                    && !think.is_empty()
-                    && tx
-                        .send(Ok(StreamEvent::ThinkingDelta(think)))
-                        .await
-                        .is_err()
-                {
-                    return Err(());
+                if let Some(think) = reasoning {
+                    if !think.is_empty()
+                        && tx
+                            .send(Ok(StreamEvent::ThinkingDelta(think)))
+                            .await
+                            .is_err()
+                    {
+                        return Err(());
+                    }
                 }
-                if let Some(content) = delta.content
-                    && !content.is_empty()
-                {
-                    for part in self.splitter.push(&content) {
-                        let ev = match part {
-                            StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
-                            StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
-                        };
-                        if tx.send(Ok(ev)).await.is_err() {
-                            return Err(());
+                if let Some(content) = delta.content {
+                    if !content.is_empty() {
+                        for part in self.splitter.push(&content) {
+                            let ev = match part {
+                                StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
+                                StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
+                            };
+                            if tx.send(Ok(ev)).await.is_err() {
+                                return Err(());
+                            }
                         }
                     }
                 }
@@ -746,10 +748,10 @@ impl SseStreamState {
                     for tc in tc_deltas {
                         let idx = tc.index.unwrap_or(self.partial_tools.len());
                         let entry = self.partial_tools.entry(idx).or_default();
-                        if let Some(id) = tc.id
-                            && !id.is_empty()
-                        {
-                            entry.id = Some(id);
+                        if let Some(id) = tc.id {
+                            if !id.is_empty() {
+                                entry.id = Some(id);
+                            }
                         }
                         if let Some(func) = tc.function {
                             if let Some(name) = func.name {
@@ -874,25 +876,26 @@ async fn emit_non_streaming_json(
             finish_reason = parse_finish_reason(&reason);
         }
         if let Some(msg) = choice.message {
-            if let Some(think) = msg.reasoning_content.or(msg.reasoning)
-                && !think.is_empty()
-                && tx
-                    .send(Ok(StreamEvent::ThinkingDelta(think)))
-                    .await
-                    .is_err()
-            {
-                return Err(());
+            if let Some(think) = msg.reasoning_content.or(msg.reasoning) {
+                if !think.is_empty()
+                    && tx
+                        .send(Ok(StreamEvent::ThinkingDelta(think)))
+                        .await
+                        .is_err()
+                {
+                    return Err(());
+                }
             }
-            if let Some(content) = msg.content
-                && !content.is_empty()
-            {
-                for part in splitter.push(&content) {
-                    let ev = match part {
-                        StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
-                        StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
-                    };
-                    if tx.send(Ok(ev)).await.is_err() {
-                        return Err(());
+            if let Some(content) = msg.content {
+                if !content.is_empty() {
+                    for part in splitter.push(&content) {
+                        let ev = match part {
+                            StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
+                            StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
+                        };
+                        if tx.send(Ok(ev)).await.is_err() {
+                            return Err(());
+                        }
                     }
                 }
             }
@@ -968,10 +971,10 @@ fn parse_finish_reason(raw: &str) -> FinishReason {
 }
 
 fn extract_openai_error_message(body: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(body)
-        && let Some(err) = val.get("error")
-    {
-        return extract_error_value(err);
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(err) = val.get("error") {
+            return extract_error_value(err);
+        }
     }
     body.trim().to_string()
 }

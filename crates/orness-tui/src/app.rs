@@ -1285,10 +1285,10 @@ impl TuiApp {
                 self.provider_reachable = Some(health.reachable);
                 if health.reachable {
                     self.session.installed_models = installed_models;
-                    if let Some(model) = matched_backend_model
-                        && installed
-                    {
-                        self.session.backend_model = model;
+                    if installed {
+                        if let Some(model) = matched_backend_model {
+                            self.session.backend_model = model;
+                        }
                     }
                     let msg = if installed || self.provider.id() == "mock" {
                         format!(
@@ -1416,21 +1416,28 @@ impl TuiApp {
                     .unwrap_or_default();
                 let final_answer = redact_secrets(&result.final_answer);
 
-                if let Some(idx) = self.active_assistant_idx.take()
-                    && let Some(TranscriptEntry::AssistantMessage {
+                let updated_existing = if let Some(idx) = self.active_assistant_idx.take() {
+                    if let Some(TranscriptEntry::AssistantMessage {
                         thinking: t,
                         content: c,
                         streaming,
                         telemetry: tel,
                     }) = self.transcript.get_mut(idx)
-                {
-                    if !thinking.is_empty() {
-                        *t = thinking;
+                    {
+                        if !thinking.is_empty() {
+                            *t = thinking.clone();
+                        }
+                        *c = final_answer.clone();
+                        *streaming = false;
+                        *tel = Some(telemetry.clone());
+                        true
+                    } else {
+                        false
                     }
-                    *c = final_answer;
-                    *streaming = false;
-                    *tel = Some(telemetry);
                 } else {
+                    false
+                };
+                if !updated_existing {
                     self.transcript.push(TranscriptEntry::AssistantMessage {
                         thinking,
                         content: final_answer,
@@ -1818,13 +1825,13 @@ impl TuiApp {
     }
 
     fn ensure_active_assistant_entry(&mut self) -> usize {
-        if let Some(idx) = self.active_assistant_idx
-            && matches!(
+        if let Some(idx) = self.active_assistant_idx {
+            if matches!(
                 self.transcript.get(idx),
                 Some(TranscriptEntry::AssistantMessage { .. })
-            )
-        {
-            return idx;
+            ) {
+                return idx;
+            }
         }
         self.transcript.push(TranscriptEntry::AssistantMessage {
             thinking: String::new(),
@@ -1838,17 +1845,18 @@ impl TuiApp {
     }
 
     fn finish_streaming_entry_as_incomplete(&mut self) {
-        if let Some(idx) = self.active_assistant_idx.take()
-            && let Some(TranscriptEntry::AssistantMessage {
+        if let Some(idx) = self.active_assistant_idx.take() {
+            if let Some(TranscriptEntry::AssistantMessage {
                 thinking,
                 content,
                 streaming,
                 ..
             }) = self.transcript.get_mut(idx)
-        {
-            *streaming = false;
-            if thinking.is_empty() && content.is_empty() {
-                self.transcript.remove(idx);
+            {
+                *streaming = false;
+                if thinking.is_empty() && content.is_empty() {
+                    self.transcript.remove(idx);
+                }
             }
         }
     }

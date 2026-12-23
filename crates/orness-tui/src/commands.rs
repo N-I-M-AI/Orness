@@ -735,12 +735,12 @@ fn handle_memory_command(input: &str, session: &ChatSession) -> TranscriptEntry 
                                 health.session_count,
                                 health.memory_count
                             ));
-                            if let Ok(mems) = guard.list_memories(&session.workspace_root, 10)
-                                && !mems.is_empty()
-                            {
-                                lines.push("workspace memories:".to_string());
-                                for m in mems {
-                                    lines.push(format!("  - {}: {}", m.key, m.value));
+                            if let Ok(mems) = guard.list_memories(&session.workspace_root, 10) {
+                                if !mems.is_empty() {
+                                    lines.push("workspace memories:".to_string());
+                                    for m in mems {
+                                        lines.push(format!("  - {}: {}", m.key, m.value));
+                                    }
                                 }
                             }
                         }

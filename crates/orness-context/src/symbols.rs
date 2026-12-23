@@ -499,24 +499,25 @@ fn walk_ts_js(
             return;
         }
         "variable_declarator" => {
-            if let Some(value) = node.child_by_field_name("value")
-                && matches!(
+            if let Some(value) = node.child_by_field_name("value") {
+                if matches!(
                     value.kind(),
                     "arrow_function" | "function_expression" | "function"
-                )
-                && let Some(name) = field_text(node, "name", source)
-            {
-                push_symbol(
-                    out,
-                    limit,
-                    node,
-                    source,
-                    name,
-                    SymbolKind::Function,
-                    parent,
-                    '{',
-                );
-                return;
+                ) {
+                    if let Some(name) = field_text(node, "name", source) {
+                        push_symbol(
+                            out,
+                            limit,
+                            node,
+                            source,
+                            name,
+                            SymbolKind::Function,
+                            parent,
+                            '{',
+                        );
+                        return;
+                    }
+                }
             }
         }
         _ => {}

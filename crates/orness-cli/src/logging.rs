@@ -13,13 +13,13 @@ pub fn init_logging(cfg: &LoggingConfig, verbose: bool, log_json: bool) -> Resul
     let use_json = log_json || cfg.json;
 
     if let Some(path) = &cfg.file {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|source| OrnessError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+            }
         }
         let file = OpenOptions::new()
             .create(true)

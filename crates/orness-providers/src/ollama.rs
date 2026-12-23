@@ -480,11 +480,12 @@ impl InferenceProvider for OllamaProvider {
                 if line_buf.last() == Some(&b'\r') {
                     line_buf.pop();
                 }
-                if !line_buf.is_empty()
-                    && let Ok(true) =
+                if !line_buf.is_empty() {
+                    if let Ok(true) =
                         process_ndjson_line(&line_buf, &model_name, start, &mut splitter, &tx).await
-                {
-                    saw_done = true;
+                    {
+                        saw_done = true;
+                    }
                 }
             }
 
@@ -564,41 +565,42 @@ async fn process_ndjson_line(
     }
 
     if let Some(msg) = frame.message {
-        if let Some(thinking) = msg.thinking
-            && !thinking.is_empty()
-            && tx
-                .send(Ok(StreamEvent::ThinkingDelta(thinking)))
-                .await
-                .is_err()
-        {
-            return Err(());
+        if let Some(thinking) = msg.thinking {
+            if !thinking.is_empty()
+                && tx
+                    .send(Ok(StreamEvent::ThinkingDelta(thinking)))
+                    .await
+                    .is_err()
+            {
+                return Err(());
+            }
         }
-        if let Some(content) = msg.content
-            && !content.is_empty()
-        {
-            for delta in splitter.push(&content) {
-                let event = match delta {
-                    StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
-                    StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
-                };
-                if tx.send(Ok(event)).await.is_err() {
-                    return Err(());
+        if let Some(content) = msg.content {
+            if !content.is_empty() {
+                for delta in splitter.push(&content) {
+                    let event = match delta {
+                        StreamDelta::Thinking(t) => StreamEvent::ThinkingDelta(t),
+                        StreamDelta::Content(c) => StreamEvent::ContentDelta(c),
+                    };
+                    if tx.send(Ok(event)).await.is_err() {
+                        return Err(());
+                    }
                 }
             }
         }
-        if let Some(calls) = msg.tool_calls
-            && !calls.is_empty()
-        {
-            let normalized = calls
-                .into_iter()
-                .map(normalize_tool_call)
-                .collect::<Vec<_>>();
-            if tx
-                .send(Ok(StreamEvent::ToolCalls(normalized)))
-                .await
-                .is_err()
-            {
-                return Err(());
+        if let Some(calls) = msg.tool_calls {
+            if !calls.is_empty() {
+                let normalized = calls
+                    .into_iter()
+                    .map(normalize_tool_call)
+                    .collect::<Vec<_>>();
+                if tx
+                    .send(Ok(StreamEvent::ToolCalls(normalized)))
+                    .await
+                    .is_err()
+                {
+                    return Err(());
+                }
             }
         }
     }
@@ -655,10 +657,10 @@ fn extract_context_length(info: &HashMap<String, Value>) -> Option<u32> {
 }
 
 fn extract_error_message(body: &str) -> String {
-    if let Ok(val) = serde_json::from_str::<Value>(body)
-        && let Some(msg) = val.get("error").and_then(Value::as_str)
-    {
-        return msg.to_string();
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = val.get("error").and_then(Value::as_str) {
+            return msg.to_string();
+        }
     }
     body.trim().to_string()
 }

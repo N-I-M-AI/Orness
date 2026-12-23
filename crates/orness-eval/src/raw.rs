@@ -316,12 +316,10 @@ pub fn extract_raw_file_updates(text: &str, task: &EvalTask) -> BTreeMap<String,
         .filter(|f| !f.is_test)
         .map(|f| f.path.as_str())
         .collect();
-    if updates.is_empty()
-        && unnamed_blocks.len() == 1
-        && editable.len() == 1
-        && let Some(only_block) = unnamed_blocks.into_iter().next()
-    {
-        updates.insert(editable[0].to_string(), only_block);
+    if updates.is_empty() && unnamed_blocks.len() == 1 && editable.len() == 1 {
+        if let Some(only_block) = unnamed_blocks.into_iter().next() {
+            updates.insert(editable[0].to_string(), only_block);
+        }
     }
 
     // Strategy 4: Fair fallback for single-editable-file tasks where a raw code model emits

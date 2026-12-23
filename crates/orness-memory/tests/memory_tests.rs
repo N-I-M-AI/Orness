@@ -1,4 +1,4 @@
-use orness_core::{ChatMessage, OrnessError, PermissionMode, Role, ToolCall, estimate_tokens};
+use orness_core::{ChatMessage, PermissionMode, Role, ToolCall, estimate_tokens};
 use orness_memory::{MemoryStore, SessionRecord, generate_session_id, load_workspace_instructions};
 use orness_security::WorkspacePolicy;
 use serde_json::json;
@@ -160,7 +160,10 @@ fn orness_md_loader_bounds_tokens_redacts_secrets_and_blocks_symlink_escape()
         std::os::unix::fs::symlink(outside.path().join("evil.md"), ws4.path().join("ORNESS.md"))?;
         let policy4 = WorkspacePolicy::new(ws4.path())?;
         let err = load_workspace_instructions(&policy4, 128);
-        assert!(matches!(err, Err(OrnessError::WorkspaceBoundary { .. })));
+        assert!(matches!(
+            err,
+            Err(orness_core::OrnessError::WorkspaceBoundary { .. })
+        ));
     }
 
     Ok(())

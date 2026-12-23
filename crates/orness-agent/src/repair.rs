@@ -143,11 +143,10 @@ pub fn extract_failure_diagnostics(stdout: &str, stderr: &str, max_bytes: usize)
         if is_signal {
             high_signal.push(line);
             // Include the immediate next context line (e.g., source snippet or expected/actual)
-            if let Some(next) = lines.get(idx + 1)
-                && !next.trim().is_empty()
-                && !high_signal.last().is_some_and(|prev| prev == next)
-            {
-                high_signal.push(next);
+            if let Some(next) = lines.get(idx + 1) {
+                if !next.trim().is_empty() && !high_signal.last().is_some_and(|prev| prev == next) {
+                    high_signal.push(next);
+                }
             }
         }
     }

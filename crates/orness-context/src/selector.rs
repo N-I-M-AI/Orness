@@ -144,9 +144,8 @@ pub fn select_relevant_context(
         });
     }
 
-    if let Some(ws_policy) = policy
-        && config.include_top_snippet
-        && config.max_snippets > 0
+    if let Some(ws_policy) =
+        policy.filter(|_| config.include_top_snippet && config.max_snippets > 0)
     {
         // Prefer non-test implementation files ahead of test files when picking focus snippets.
         snippet_candidates.sort_by(|a, b| {
