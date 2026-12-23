@@ -871,8 +871,13 @@ async fn phase3_workspace_auto_emits_events_redacts_secrets_and_gates_destructiv
     mock.enqueue(MockResponse::content([
         "<tool_call>{\"name\":\"edit_file\",\"arguments\":{\"path\":\"src/lib.rs\",\"old_text\":\"42\",\"new_text\":\"7\"}}</tool_call>",
     ]));
+    let echo_cmd = if cfg!(windows) {
+        format!("echo tok={gh}")
+    } else {
+        format!("printf 'tok={gh}'")
+    };
     mock.enqueue(MockResponse::content([format!(
-        "<tool_call>{{\"name\":\"run_command\",\"arguments\":{{\"command\":\"printf 'tok={gh}'\"}}}}</tool_call>"
+        "<tool_call>{{\"name\":\"run_command\",\"arguments\":{{\"command\":\"{echo_cmd}\"}}}}</tool_call>"
     )]));
     mock.enqueue(MockResponse::content([
         "<tool_call>{\"name\":\"run_command\",\"arguments\":{\"command\":\"rm -rf ./temp\"}}</tool_call>",

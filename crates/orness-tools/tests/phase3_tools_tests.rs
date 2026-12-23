@@ -296,10 +296,15 @@ async fn run_command_and_git_tools_enforce_permissions_and_redact()
     );
 
     let gh = ["ghp_", "1234567890abcdefghijklmnop"].concat();
+    let echo_cmd = if cfg!(windows) {
+        format!("echo token={gh}")
+    } else {
+        format!("printf 'token={gh}'")
+    };
     let cmd_out = registry
         .execute(
             "run_command",
-            json!({"command": format!("printf 'token={gh}'")}),
+            json!({"command": echo_cmd}),
             &auto_ctx,
             CancellationToken::new(),
         )

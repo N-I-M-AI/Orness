@@ -205,12 +205,14 @@ async fn test_driven_repair_detects_patches_and_verifies_fix_respecting_approval
     // Review mode executes detect -> patch -> verify and succeeds!
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<RepairEvent>();
     let review_cfg = make_cfg(PermissionMode::Review);
+    let verify_cmd = if cfg!(windows) {
+        "findstr /C:\"fixed\" value.txt >nul || (echo error: expected fixed 1>&2 & exit /b 1)"
+    } else {
+        "grep -q fixed value.txt || (echo 'error: expected fixed' >&2; exit 1)"
+    };
     let repair_res = engine
         .run_repair(
-            &RepairConfig::new(
-                "grep -q fixed value.txt || (echo 'error: expected fixed' >&2; exit 1)",
-                3,
-            ),
+            &RepairConfig::new(verify_cmd, 3),
             &review_cfg,
             CancellationToken::new(),
             Some(ev_tx),

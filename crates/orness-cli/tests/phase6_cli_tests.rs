@@ -10,9 +10,11 @@ fn orness_bin() -> &'static str {
     env!("CARGO_BIN_EXE_orness")
 }
 
-fn write_mock_mcp_script(dir: &Path) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
-    let script = dir.join("cli_mock_mcp.sh");
-    let body = r#"#!/bin/sh
+fn write_mock_mcp_toml_entry(dir: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    #[cfg(unix)]
+    {
+        let script = dir.join("cli_mock_mcp.sh");
+        let body = r#"#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
     *'"method":"initialize"'*)
@@ -26,8 +28,36 @@ while IFS= read -r line; do
   esac
 done
 "#;
-    std::fs::write(&script, body)?;
-    Ok(script)
+        std::fs::write(&script, body)?;
+        Ok(format!(
+            "command = \"/bin/sh\"\nargs = ['{}']\n",
+            script.display()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let script = dir.join("cli_mock_mcp.ps1");
+        let body = r#"[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $msg = $line | ConvertFrom-Json
+    $id = $msg.id
+    if ($msg.method -eq 'initialize') {
+        [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"id`":$id,`"result`":{`"protocolVersion`":`"2024-11-05`",`"capabilities`":{`"tools`":{}},`"serverInfo`":{`"name`":`"cli-mcp`",`"version`":`"1.2.3`"}}}")
+        [Console]::Out.Flush()
+    } elseif ($msg.method -eq 'tools/list') {
+        [Console]::Out.WriteLine("{`"jsonrpc`":`"2.0`",`"id`":$id,`"result`":{`"tools`":[{`"name`":`"hello`",`"description`":`"Say hello via MCP`",`"inputSchema`":{`"type`":`"object`",`"properties`":{`"who`":{`"type`":`"string`"}},`"required`":[`"who`"],`"additionalProperties`":false}}]}}")
+        [Console]::Out.Flush()
+    }
+}
+"#;
+        std::fs::write(&script, body)?;
+        Ok(format!(
+            "command = \"powershell\"\nargs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', '{}']\n",
+            script.display()
+        ))
+    }
 }
 
 #[tokio::test]
@@ -50,7 +80,7 @@ async fn doctor_json_reports_openai_provider_routing_and_mcp_readiness()
         .await;
 
     let ws = tempfile::tempdir()?;
-    let script = write_mock_mcp_script(ws.path())?;
+    let mcp_entry = write_mock_mcp_toml_entry(ws.path())?;
     let cfg_path = ws.path().join("orness.toml");
     std::fs::write(
         &cfg_path,
@@ -67,16 +97,14 @@ fallback = "nim-2-coder"
 
 [mcp]
 enabled = true
-default_timeout_secs = 5
+default_timeout_secs = 10
 
 [mcp.servers.demo]
-command = "/bin/sh"
-args = ["{}"]
-enabled = true
+{}enabled = true
 require_approval = true
 "#,
             server.uri(),
-            script.display()
+            mcp_entry
         ),
     )?;
 
@@ -258,6 +286,11 @@ async fn cli_plan_review_and_repair_work_over_openai_compatible_sse()
     assert!(review_stdout.contains("note.txt:1"));
 
     // Run --repair (in workspace-auto mode for non-interactive CLI test)
+    let repair_cmd = if cfg!(windows) {
+        "findstr /C:fixed note.txt"
+    } else {
+        "grep -q fixed note.txt"
+    };
     let repair_out = Command::new(orness_bin())
         .current_dir(ws.path())
         .args([
@@ -271,7 +304,7 @@ async fn cli_plan_review_and_repair_work_over_openai_compatible_sse()
             "--permission-mode",
             "workspace-auto",
             "--repair",
-            "grep -q fixed note.txt",
+            repair_cmd,
         ])
         .output()?;
     assert!(
@@ -289,7 +322,7 @@ async fn cli_plan_review_and_repair_work_over_openai_compatible_sse()
 fn non_tty_repl_surfaces_phase6_commands_routing_and_mcp() -> Result<(), Box<dyn std::error::Error>>
 {
     let ws = tempfile::tempdir()?;
-    let script = write_mock_mcp_script(ws.path())?;
+    let mcp_entry = write_mock_mcp_toml_entry(ws.path())?;
     let cfg_path = ws.path().join("orness.toml");
     std::fs::write(
         &cfg_path,
@@ -303,13 +336,15 @@ default = "nim-2-coder"
 planning = "nim-3-coder"
 fallback = "nim-2-coder"
 
-[mcp.servers.demo]
-command = "/bin/sh"
-args = ["{}"]
+[mcp]
 enabled = true
+default_timeout_secs = 10
+
+[mcp.servers.demo]
+{}enabled = true
 require_approval = true
 "#,
-            script.display()
+            mcp_entry
         ),
     )?;
 
