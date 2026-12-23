@@ -2,6 +2,7 @@ mod agent_runner;
 mod approval;
 mod cli;
 mod diagnostics_cmd;
+mod eval_cmd;
 mod logging;
 mod repl;
 mod session;
@@ -10,10 +11,11 @@ mod theme;
 use std::process::ExitCode;
 
 use clap::Parser;
-use cli::{Cli, Command, ConfigCommand};
+use cli::{Cli, Command, ConfigCommand, EvalCommand};
 use diagnostics_cmd::{
     run_config_init, run_config_paths, run_config_show, run_doctor, run_models, run_profiles,
 };
+use eval_cmd::{EvalRunArgs, run_eval_list, run_eval_suite};
 use orness_agent::ReviewScope;
 use orness_core::{ConfigLoadOptions, ModelProfileRegistry, OrnessConfig, PermissionMode, Result};
 use orness_mcp::McpManager;
@@ -142,6 +144,49 @@ async fn run() -> Result<()> {
                 }
                 ConfigCommand::Init { force, local } => {
                     run_config_init(&cwd, *local, *force, theme)
+                }
+            },
+            Command::Eval { action } => match action {
+                EvalCommand::List {
+                    languages,
+                    categories,
+                    json,
+                } => run_eval_list(languages, categories, *json, theme).await,
+                EvalCommand::Run {
+                    mode,
+                    languages,
+                    tasks,
+                    categories,
+                    seed,
+                    task_timeout,
+                    no_repair,
+                    output,
+                    json,
+                } => {
+                    if *task_timeout < 5 {
+                        return Err(orness_core::OrnessError::InvalidArgument(
+                            "--task-timeout must be at least 5 seconds".to_string(),
+                        ));
+                    }
+                    let provider = build_provider(&loaded.config)?;
+                    run_eval_suite(
+                        &loaded,
+                        &registry,
+                        provider,
+                        EvalRunArgs {
+                            mode: *mode,
+                            languages: languages.clone(),
+                            task_ids: tasks.clone(),
+                            categories: categories.clone(),
+                            seed: *seed,
+                            task_timeout_secs: *task_timeout,
+                            use_repair_for_repair_tasks: !*no_repair,
+                            output: output.clone(),
+                            json: *json,
+                        },
+                        theme,
+                    )
+                    .await
                 }
             },
         };

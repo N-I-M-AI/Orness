@@ -1324,6 +1324,7 @@ dependencies = [
  "orness-agent",
  "orness-context",
  "orness-core",
+ "orness-eval",
  "orness-git",
  "orness-mcp",
  "orness-memory",
@@ -1375,6 +1376,26 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+]
+
+[[package]]
+name = "orness-eval"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "orness-agent",
+ "orness-core",
+ "orness-providers",
+ "orness-security",
+ "orness-terminal",
+ "orness-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]
