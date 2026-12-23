@@ -13,11 +13,13 @@
   - `orness-agent`: bounded state machine, loop/ping-pong guards, iteration/token/timeout/cancellation limits, transient retries, untrusted `<tool_result>` isolation, structured `AgentEvent` stream
   - Structured tool calling (`TextStructured` for `nim-2-coder`, `NativeWithTextFallback` for `nim-3-coder`) with malformed-call recovery
   - CLI/REPL integration (`--agent`, `--max-iterations`, `--step-timeout`, `--total-timeout`, `--workspace`, `/agent`, `/tools`, stderr progress & telemetry)
-- [ ] **Phase 3 — Editing and execution** *(awaiting user approval)*
-  - Targeted code editing, unified diffs, atomic writes, undo/rollback
-  - Permission enforcement (`read-only`, `review`, `workspace-auto`)
-  - Terminal execution, Git integration, checkpoints
-- [ ] **Phase 4 — Context and memory**
+- [x] **Phase 3 — Editing and execution**
+  - `orness-security`: permission policy (`read-only`, `review` default, `workspace-auto`), `PermissionGrant`, pluggable `ApprovalHandler`, secret redaction, single-source-of-truth `WorkspacePolicy`
+  - `orness-terminal`: managed `run_command` with workspace `cwd`, timeouts, `CancellationToken` termination, bounded UTF-8-safe truncation, secret redaction, destructive command detection
+  - `orness-git`: shell-free `status`, `diff`, `log`, `branch`, `commit`, rollback checkpoints (`RestoreFiles` & destructive `HardReset`), explicit destructive approval guards
+  - `orness-tools`: `ToolAccess` classes, 14 registered tools, `edit_file` (search/replace & line-range), `write_file`, `delete_file`, unified diff previews (`similar 3.3.0`), atomic writes, in-session `UndoHistory`
+  - `orness-agent` & `orness-cli`: `AwaitingApproval` state, approval/diff/command events, `--permission-mode`, interactive approval prompts (zero stdin race), `/permissions`, `/diff`, `/undo`, `/tools`, updated `doctor` diagnostics
+- [ ] **Phase 4 — Context and memory** *(awaiting user approval)*
   - Repository indexing, Tree-sitter symbol extraction
   - Token-aware selection, automatic context compression
   - SQLite persistence, `ORNESS.md`, session resumption

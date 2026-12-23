@@ -2,22 +2,26 @@
 
 **ORNESS** is a local-first AI coding agent harness written in Rust and engineered specifically for **NIM AI** language models (`NIM-2 Coder 7B` and `NIM-3 Coder 30B MoE`), optimized for consumer hardware (Apple M2 16 GB unified memory, RTX 4060 8 GB).
 
-> **Current Status:** Phase 2 — Agent Engine (Complete — awaiting maintainer approval for Phase 3).
-> Phase 2 adds `orness-tools` (typed tool registry, strict schema validation, workspace boundary policy, and 4 read-only inspection tools) and `orness-agent` (bounded, observable state-machine agent engine supporting `TextStructured` and `NativeWithTextFallback` protocols). File editing, diff previews, write/delete tools, shell execution, and Git mutations belong to Phase 3.
+> **Current Status:** Phase 3 — Editing and Execution (Complete — awaiting maintainer approval for Phase 4).
+> Phase 3 adds `orness-security` (permission policy engine & secret redaction), `orness-terminal` (managed command execution with timeouts, cancellation, truncation & redaction), `orness-git` (inspection, controlled mutations & rollback checkpoints), targeted editing (`edit_file`, `write_file`, `delete_file`) with unified diff previews, atomic writes, and in-session undo snapshots, plus interactive CLI/REPL approvals. Phase 4 features (repository indexing, Tree-sitter, SQLite memory, `ORNESS.md`, session resumption) and Ratatui TUI have **not** started.
 
-## Workspace Crates (5 Active)
+## Workspace Crates (8 Active)
 
-- `crates/orness-core`: Domain types, `OrnessError`, layered TOML config (`AgentConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
-- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming, retry, UTF-8-safe framing, `<think>` splitter), deterministic `MockProvider`, and provider factory.
-- `crates/orness-tools`: `ToolRegistry`, JSON Schema argument validation, `WorkspacePolicy` (canonicalization, traversal/symlink escape rejection, sensitive file exclusions), bounded output truncation, and 4 read-only tools (`read_file`, `list_directory`, `find_files`, `search_code`).
-- `crates/orness-agent`: Bounded agent state machine, `TextStructured` (`<tool_call>`) & `NativeWithTextFallback` parsers with malformed-call recovery, untrusted `<tool_result>` isolation, loop/ping-pong guards, iteration/token/timeout/cancellation limits, transient retries, and structured `AgentEvent` stream.
-- `crates/orness-cli`: `orness` binary with streaming REPL, `--agent` / `/agent` / `/tools`, `--max-iterations`, `--step-timeout`, `--total-timeout`, `--workspace`, `--readonly`, `doctor`, `models`, `profiles`, and `config`.
+- `crates/orness-core`: Domain types (`ToolAccess`, `PermissionMode`), `OrnessError`, UTF-8-safe truncation helpers, layered TOML config (`AgentConfig`, `TerminalConfig`, 4,096-token `ContextBudget`), `ModelProfileRegistry`, `InferenceProvider` trait, and host diagnostics.
+- `crates/orness-providers`: `OllamaProvider` (HTTP/NDJSON streaming, retry, UTF-8-safe framing, `<think>` splitter), deterministic `MockProvider` (`mock-phase3`), and provider factory.
+- `crates/orness-security`: Single-source-of-truth `WorkspacePolicy` (read, writable, directory, and git pathspec checks), application-layer `PermissionPolicy` (`read-only`, `review`, `workspace-auto`) with `PermissionGrant` and destructive-action gating, pluggable `ApprovalHandler`, and `SecretRedactor`.
+- `crates/orness-terminal`: Managed `TerminalRunner` (`run_command`) enforcing workspace `cwd`, timeouts, `CancellationToken` termination, bounded UTF-8-safe stdout/stderr truncation, secret redaction, and destructive-command heuristics (application-layer only — no OS-level sandboxing).
+- `crates/orness-git`: Shell-free `GitClient` providing read-only inspection (`status`, `diff`, `log`, `list_branches`), controlled mutations (`branch`, `commit` blocking sensitive files), non-destructive & destructive rollback checkpoints, and explicit destructive-operation approval guards.
+- `crates/orness-tools`: `ToolRegistry` (14 tools across `read_only`, `write`, `execute`, `git_write`), JSON Schema validation, unified diff previews (`similar 3.3.0`), atomic writes (same-dir temp file + flush + fsync + rename), bounded in-session `UndoHistory`, and tool wrappers for Phase 2–3 operations.
+- `crates/orness-agent`: Bounded agent state machine (including `AwaitingApproval`), `TextStructured` & `NativeWithTextFallback` parsers, malformed-call recovery, redacted/sanitized untrusted `<tool_result>` envelope, loop/ping-pong guards, and approval/diff/command `AgentEvent`s.
+- `crates/orness-cli`: `orness` binary with streaming REPL, `--permission-mode <read-only|review|workspace-auto>`, `--readonly`, `--agent`, interactive `TerminalApprovalHandler`, `/permissions`, `/diff`, `/undo`, `/tools` (showing access classes), `doctor` (agent, security, terminal, git, provider, model checks), `models`, `profiles`, and `config`.
 
 ## Quickstart
 
 ### Prerequisites
 
 - Stable Rust toolchain (MSRV 1.85+; built and verified on `rustc 1.100.0`)
+- `git` (for `git_*` tools and `orness doctor` Git check)
 - [Ollama](https://ollama.com) running locally at `http://127.0.0.1:11434` (optional for `--provider mock`)
 
 ### Build & Run
@@ -32,11 +36,11 @@ cargo run -p orness-cli -- config show
 
 ### Offline Test Mode (No Model Weights Required)
 
-All Phase 2 agent tests and offline smoke commands run deterministically with `MockProvider` / `wiremock` — no real model weights are pulled automatically and mock outputs are synthetic (not real model benchmarks):
+All Phase 1–3 tests and offline smoke commands run deterministically with `MockProvider`, `wiremock`, and isolated `tempfile` workspaces/Git repositories — no model weights are pulled automatically and mock outputs are synthetic (not real model benchmarks):
 
 ```bash
-cargo run -p orness-cli -- --provider mock --agent --readonly "Inspect workspace"
-cargo run -p orness-cli -- --provider mock --model nim-2-coder "Explain what Phase 2 supports"
+cargo run -p orness-cli -- --provider mock --agent --permission-mode read-only "Inspect workspace"
+cargo run -p orness-cli -- --provider mock --model nim-2-coder "Explain what Phase 3 supports"
 cargo run -p orness-cli -- --provider mock
 ```
 
@@ -53,26 +57,26 @@ ORNESS never downloads model weights automatically. To test against live local w
   ollama pull hf.co/NIM-AI/NIM-3-Coder-30B:Q4_K_M
   ```
 
-See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 2 state.
+See [orness.example.toml](orness.example.toml) for configuration options, [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace design, [ROADMAP.md](ROADMAP.md) for phased milestones, and [RESUME.md](RESUME.md) for the verified Phase 3 state.
 
-## CLI Usage (Phase 1 & Phase 2)
+## CLI Usage (Phases 1–3)
 
 ```bash
-orness                                             # Start interactive streaming REPL
-orness --agent                                     # Start REPL with read-only agent mode enabled
-orness --agent --max-iterations 4 "Inspect repo"   # Single-shot bounded read-only agent task
-orness --agent --workspace ./sub --readonly "Find main"
-orness --model nim-2-coder                         # Select NIM-2 Coder 7B profile
-orness --model nim-3-coder                         # Select NIM-3 Coder 30B MoE profile
-orness "Explain ownership in Rust"                 # Single-shot streaming chat prompt
-orness --provider mock --agent "Hello"             # Offline deterministic mock provider
-orness doctor [--json]                             # Hardware, config, agent, provider & model readiness
-orness models [--inspect <name>] [--json]          # List or inspect provider models
-orness profiles [--json]                           # Display built-in and custom model profiles
-orness config show | paths | init                  # Manage layered TOML configuration
+orness                                                        # Start interactive REPL
+orness --agent                                                # Start REPL in agent mode (default: review)
+orness --agent --permission-mode read-only "Inspect repo"     # Strictly read-only agent task
+orness --agent --permission-mode review "Refactor main.rs"    # Prompt with diff/command before mutations
+orness --agent --permission-mode workspace-auto "Fix bug"     # Auto non-destructive; prompt destructive
+orness --agent --readonly "Inspect repo"                      # Shorthand for --permission-mode read-only
+orness --agent --max-iterations 4 --workspace ./sub "Task"
+orness --model nim-2-coder | nim-3-coder                      # Select verified NIM profile
+orness doctor [--json]                                        # System, config, agent, security, terminal, git & provider
+orness models [--inspect <name>] [--json]                     # List or inspect provider models
+orness profiles [--json]                                      # Display built-in and custom model profiles
+orness config show | paths | init                             # Manage layered TOML configuration
 ```
 
-Interactive REPL commands include `/help`, `/agent [on|off|<prompt>]`, `/tools`, `/model <name>`, `/models`, `/profile`, `/context`, `/status`, `/settings`, `/clear`, and `/exit`.
+Interactive REPL commands: `/help`, `/agent [on|off|<prompt>]`, `/tools`, `/permissions [read-only|review|workspace-auto|reset]`, `/diff [session|staged]`, `/undo`, `/model <name>`, `/models`, `/profile`, `/context`, `/status`, `/settings`, `/clear`, and `/exit`.
 
 ## License
 

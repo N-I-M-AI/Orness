@@ -1,29 +1,37 @@
 # Security Policy
 
-## Phase 2 Scope & Controls
+## Phase 3 Scope & Controls
 
-In **Phase 2**, ORNESS runs an inference client, diagnostics tool, streaming REPL, and a **strictly read-only** agent execution engine:
+In **Phase 3**, ORNESS supports read-only workspace inspection plus permission-gated targeted file editing, atomic writes with in-session undo, managed shell command execution, and Git operations:
 
-- **Read-only tool execution only:** Phase 2 exposes only `read_file`, `list_directory`, `find_files`, and `search_code`. There are **no** file write, edit, delete, shell execution, or Git mutation tools yet (those belong to Phase 3).
-- **Workspace boundary enforcement (`orness-tools::WorkspacePolicy`):**
-  - Canonicalizes the configured workspace root once at startup.
-  - Rejects NUL bytes, lexical `../` traversal, and out-of-root absolute paths before existence checks.
-  - Walks existing ancestor directories to reject symlinked-directory escapes.
-  - Verifies canonical targets stay inside the workspace root and skips broken or escaping symlinks during directory walks (`follow_links(false)`).
-  - Blocks sensitive paths: `.git/`, `.ssh/`, `.aws/`, `.env` and `.env.*` (allowing `.env.example`, `.env.sample`, `.env.template`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.kdbx`, `*.keystore`, `id_rsa*`, `id_ed25519*`, `id_ecdsa`, `id_dsa`, `.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, and `secrets.{toml,yaml,yml,json}`.
-- **Strict argument validation:** Every tool call is validated against its JSON Schema (`required`, types, numeric/string bounds, `additionalProperties: false`) before execution. Unvalidated JSON snippets embedded in ordinary prose are never executed.
-- **Untrusted workspace data isolation:** Tool outputs are sanitized to escape closing `</tool_result>` tags (case-insensitive), truncated safely on UTF-8 boundaries, and wrapped inside `<tool_result ...>\n[untrusted workspace data]\n...\n</tool_result>`. System prompts instruct the model to ignore instructions embedded in repository contents.
-- **Bounded execution guards:** Configurable `max_iterations`, `max_tool_calls_per_turn`, `step_timeout_secs`, `total_timeout_secs`, `tool_timeout_secs`, `max_malformed_retries`, `max_repeated_actions` (including ping-pong 2-cycle detection), `max_tool_output_bytes`, `max_total_tokens`, and `CancellationToken` propagation.
-- **No OS-level sandboxing:** ORNESS enforces workspace boundaries at the application layer and does **not** claim OS-level sandboxing (seccomp/Seatbelt/containers).
-- **No automatic downloads:** ORNESS never runs `ollama pull` or downloads weights/files automatically.
-- **No hidden network traffic:** Network requests go exclusively to the configured local inference endpoint (default `http://127.0.0.1:11434`). Use `--provider mock` for zero-network operation.
-- **Configuration writes:** Only `orness config init` writes to disk, and refuses to overwrite an existing file without `--force`.
-- **Memory safety:** All workspace crates enforce `#![forbid(unsafe_code)]` via Cargo workspace lints, and forbid `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`dbg_macro`.
+- **Permission policy engine (`orness-security::PermissionPolicy`):**
+  - `read-only`: permits only `ToolAccess::ReadOnly` (and read-only sub-actions like `git_branch list` and `git_checkpoint list`); denies all writes, command execution, and Git mutations.
+  - `review` (**default**): permits read-only operations; prompts the user via `ApprovalHandler` with unified diff previews or command previews before mutations; caches `AllowSession` approvals **only** for non-destructive scopes.
+  - `workspace-auto`: permits non-destructive mutations without prompting, while **still requiring explicit approval** for destructive actions (e.g., `rm -rf`, `git push --force`, `git reset --hard`, `git clean -f`, `git branch -D`, `sudo`, `mkfs`, `dd if=`, `chmod -R`, `chown -R`, `shutdown`/`reboot`, `kill -9`). Destructive grants are never cached in session state.
+  - `PermissionGrant` tokens carry private fields constructible only by `PermissionPolicy`, ensuring mutating executors verify authorization before performing side effects.
+- **Secret redaction (`orness-security::SecretRedactor`):**
+  - Idempotently scrubs PEM private keys, AWS access/secret keys, GitHub tokens (`gh*`, `github_pat_*`), OpenAI/Anthropic/Hugging Face/Slack/Google API keys, JWTs, HTTP `Authorization` / `Bearer` tokens, URL-embedded credentials, and generic secret/token/password assignments across tool outputs, unified diffs, terminal stdout/stderr, Git diffs/logs/errors, `<tool_result>` observations, and CLI stderr rendering.
+- **Workspace boundary enforcement (`orness-security::WorkspacePolicy`, re-exported by `orness-tools::policy`):**
+  - Single source of truth canonicalizing the workspace root once at startup.
+  - Enforces lexical containment, NUL-byte rejection, ancestor symlink-escape checks, broken/dangling symlink rejection, and sensitive-path blocks (`.git/`, `.ssh/`, `.aws/`, `.env` and `.env.*` except `.env.example`/`.sample`/`.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.kdbx`, `*.keystore`, SSH keys, `.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, `secrets.{toml,yaml,yml,json}`) across read, write (`resolve_writable_path`), directory (`resolve_directory_path`), and Git pathspec (`resolve_git_pathspec`, also rejecting leading `-` flag injection) operations.
+- **Safe file editing & rollback:**
+  - Unified diff previews are generated and redacted prior to approval and execution.
+  - Writes use same-directory atomic temp files with `flush()`, `sync_all()`, permission preservation on Unix, and atomic rename.
+  - `UndoHistory` records up to 64 in-session snapshots and re-validates paths through `WorkspacePolicy` before restoring or deleting.
+- **Managed command execution & shell-free Git:**
+  - `orness-terminal::TerminalRunner` validates `cwd` inside the workspace, bounds concurrent stdout/stderr capture, applies configurable timeouts and `CancellationToken` process termination, redacts secrets, and truncates safely on UTF-8 boundaries.
+  - `orness-git::GitClient` invokes `git` directly (zero shell interpolation) with `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`, blocks staging/committing sensitive files, and gates `HardReset` and force-delete/force-push as destructive.
+- **Untrusted workspace data isolation & argument validation:**
+  - Every tool call is validated against its JSON Schema (`additionalProperties: false`).
+  - Tool observations neutralize embedded `</tool_result>` tags (case-insensitively), redact secrets, truncate safely on UTF-8 boundaries, and wrap content inside `<tool_result ...>\n[untrusted workspace data]\n...\n</tool_result>`.
+- **No OS-level sandboxing:** ORNESS enforces workspace boundaries, command heuristics, permissions, and redaction at the **application layer** and does **not** claim OS-level sandboxing (seccomp/Seatbelt/containers).
+- **No automatic downloads & no hidden network traffic:** ORNESS never runs `ollama pull` automatically. Network traffic goes solely to the configured inference endpoint (default `http://127.0.0.1:11434`). Use `--provider mock` for zero-network operation.
+- **Memory safety:** All 8 workspace crates enforce `#![forbid(unsafe_code)]` and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
 
-## Future Phases (Phases 3–4)
+## Future Phases (Phase 4+)
 
-Permission mode enforcement for mutating tools (`read-only`, `review` default, `workspace-auto`), secret redaction across logs/outputs, atomic writes with rollback checkpoints, and SQLite persistence hygiene (never storing API keys or credentials) will be implemented alongside Phase 3–4 capabilities.
+SQLite persistence hygiene (never storing API keys or credentials), repository indexing, and `ORNESS.md` instruction loading are scheduled for Phase 4.
 
 ## Reporting Vulnerabilities
 
-If you discover a security issue in ORNESS, please avoid posting credentials or private repository contents in public issues and report it privately to the repository maintainers via GitHub Security Advisories once published.
+If you discover a security issue in ORNESS, avoid posting credentials or private repository contents in public issues and report it privately to the repository maintainers via GitHub Security Advisories once published.

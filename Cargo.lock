@@ -1155,6 +1155,7 @@ dependencies = [
  "futures",
  "orness-core",
  "orness-providers",
+ "orness-security",
  "orness-tools",
  "serde",
  "serde_json",
@@ -1169,12 +1170,15 @@ dependencies = [
 name = "orness-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "clap",
  "crossterm",
  "futures",
  "orness-agent",
  "orness-core",
+ "orness-git",
  "orness-providers",
+ "orness-security",
  "orness-tools",
  "serde",
  "serde_json",
