@@ -1,9 +1,17 @@
 # Security Policy
 
-## Phase 6 Scope & Controls
+## Phase 7 Scope & Controls
 
-In **Phase 6**, ORNESS adds strictly read-only planning & review modes, bounded test-driven repair, OpenAI-compatible HTTP/SSE providers, deterministic model routing, and an external MCP JSON-RPC 2.0 stdio client while preserving and strengthening all Phase 1–5 application-layer security invariants:
+In **Phase 7**, ORNESS adds the reproducible isolated multi-language evaluation harness (`orness-eval`) and `orness eval` CLI along with small-model parser/context/loop optimizations while preserving and extending all Phase 1–6 application-layer security invariants:
 
+- **Isolated evaluation workspaces & approval guards (`orness-eval`):**
+  - Every `(task, variant)` evaluation run materializes a fresh ephemeral `tempfile::TempDir` workspace enforced through `WorkspacePolicy` (blocking path traversal and sensitive paths during both Raw file extraction and ORNESS tool execution).
+  - `EvalApprovalHandler` permits non-destructive edits and verification commands only inside the isolated temp workspace while unconditionally returning `ApprovalDecision::Deny` for any `destructive = true` request.
+  - `PlanReview` benchmark tasks enforce strictly read-only execution and verify zero workspace file mutations by comparing before/after snapshots.
+  - All evaluation reports (`to_json_pretty`, `render_markdown`, `write_artifact`), error messages, and verification summaries are scrubbed through `SecretRedactor` before output or disk persistence.
+  - **Honest boundary:** Isolated `tempfile` workspaces and `EvalApprovalHandler` are application-layer controls only — ORNESS does **not** claim OS-level sandboxing (seccomp/Seatbelt/containers) for evaluated verification commands.
+- **Prose-safe structured tool parsing (`orness-agent::parser`):**
+  - Standalone JSON tool call parsing (`parse_model_response_with_tools`) strictly requires the entire trimmed response (or a single standalone ```` ```json ```` block with zero surrounding prose) to consist solely of JSON objects whose `"name"` matches an explicitly registered tool and whose top-level keys are restricted to `{name, arguments|args, id}`. JSON snippets embedded in ordinary prose are never executed.
 - **Permission policy engine (`orness-security::PermissionPolicy`):**
   - `read-only`: permits only `ToolAccess::ReadOnly` (including `repo_map`, plus read-only sub-actions `git_branch list` and `git_checkpoint list`); denies all writes, command execution, Git mutations, and external MCP tool invocations.
   - `review` (**default**): permits read-only operations; prompts the user via `ApprovalHandler` (`TuiApprovalHandler` modal in TUI mode or `TerminalApprovalHandler` in CLI/REPL mode) with unified diff previews, command previews, or redacted MCP argument previews before execution; caches `AllowSession` approvals **only** for non-destructive scopes.
@@ -35,11 +43,11 @@ In **Phase 6**, ORNESS adds strictly read-only planning & review modes, bounded 
   - Same-directory atomic writes (`flush` + `sync_all` + permission preservation + atomic rename), 64-entry `UndoHistory`, workspace-scoped `TerminalRunner`, and shell-free `GitClient` (`GIT_TERMINAL_PROMPT=0`, `LC_ALL=C`).
 - **No OS-level sandboxing:** ORNESS enforces workspace boundaries, command heuristics, permissions, MCP approval gating, redaction, and storage hygiene at the **application layer** and does **not** claim OS-level sandboxing (seccomp/Seatbelt/containers).
 - **No automatic downloads & explicit network traffic:** ORNESS never runs `ollama pull` automatically. Model routing never pulls missing models silently. Network traffic goes solely to the configured inference endpoint (`--provider mock` operates with zero network traffic).
-- **Memory safety:** All 12 workspace crates enforce `#![forbid(unsafe_code)]` and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
+- **Memory safety:** All 13 workspace crates enforce `#![forbid(unsafe_code)]` and clippy denial of `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, and `dbg_macro` across production code and tests.
 
-## Future Phases (Phase 7+)
+## Future Phases (Phase 8+)
 
-Isolated multi-language benchmark harness (`orness-eval`, Phase 7) and release packaging / CI (Phase 8) are scheduled for future phases after maintainer approval.
+Release packaging, cross-platform installers, and CI release binaries (Phase 8) are scheduled after maintainer approval.
 
 ## Reporting Vulnerabilities
 

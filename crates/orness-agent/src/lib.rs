@@ -15,7 +15,9 @@ pub use modes::{
     AgentMode, PlanStep, ReviewFinding, ReviewScope, ReviewSeverity, StructuredPlan,
     StructuredReview, collect_review_context, parse_structured_plan, parse_structured_review,
 };
-pub use parser::{ParsedToolCall, ParsedTurn, parse_model_response};
+pub use parser::{
+    ParsedToolCall, ParsedTurn, parse_model_response, parse_model_response_with_tools,
+};
 pub use prompt::{
     build_agent_system_prompt, build_agent_system_prompt_for_mode, build_plan_system_prompt,
     build_review_system_prompt, format_tool_observation, format_workspace_context_block,

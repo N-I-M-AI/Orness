@@ -81,6 +81,26 @@ impl LoopGuard {
 
         RepeatCheck::Allow
     }
+
+    /// Clears repeat history for observation and verification commands (`run_command`, `read_file`,
+    /// `search_code`, etc.) after a workspace-mutating tool succeeds, so normal edit -> re-test
+    /// cycles are never misclassified as stuck loops while identical repeated writes still trip.
+    pub fn record_workspace_mutation(&mut self) {
+        let is_recheckable = |sig: &str| {
+            sig.starts_with("run_command(")
+                || sig.starts_with("read_file(")
+                || sig.starts_with("search_code(")
+                || sig.starts_with("list_directory(")
+                || sig.starts_with("find_files(")
+                || sig.starts_with("repo_map(")
+                || sig.starts_with("git_status(")
+                || sig.starts_with("git_diff(")
+                || sig.starts_with("git_log(")
+        };
+        self.counts.retain(|sig, _| !is_recheckable(sig));
+        self.warned.retain(|sig| !is_recheckable(sig));
+        self.recent.retain(|sig| !is_recheckable(sig));
+    }
 }
 
 /// Computes a deterministic signature for `(tool_name, args)` independent of JSON key order.

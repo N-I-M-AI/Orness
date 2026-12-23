@@ -2,6 +2,31 @@
 
 All notable changes to ORNESS are documented in this file.
 
+## [0.1.0] — Phase 7: Evaluation, Optimization & Real NIM-2 Testing (2026-12-23)
+
+### Added
+- `orness-eval` (13th active workspace crate, zero new external dependencies):
+  - Reproducible isolated `tempfile` multi-language benchmark harness with 10 deterministic tasks (2 each across `Python`, `Java`, `JavaScript`, `TypeScript`, and `Rust`, covering `bug_fix`, `multi_file`, `targeted_edit`, `repair`, and `plan_review`).
+  - Host toolchain probing (`probe_toolchains`) detecting `python3`, `javac`+`java`, `node`, TypeScript (`node` native type-stripping or `tsc`+`node`), and `rustc`, reporting unavailable runtimes honestly as `skipped_toolchain_unavailable` without crashing or fabricating passes.
+  - Fair **Raw Model** vs **ORNESS-Wrapped** comparison runner (`EvalMode::{Raw, Orness, Compare}`) under identical 4,096-token `ContextBudget` constraints, with `EvalApprovalHandler` (permitting non-destructive ops inside isolated temp dirs while denying destructive ops), event telemetry capture (iterations, tool success rate, malformed/recoveries, compactions, token counts, latency), and secret-redacted JSON + Markdown artifact generation (`EvalReport::write_artifact`).
+- `orness-cli`:
+  - Added `orness eval list [--lang ...] [--category ...] [--json]` and `orness eval run [--mode raw|orness|compare] [--lang ...] [--task ...] [--category ...] [--seed <n>] [--task-timeout <secs>] [--no-repair] [--output <path>] [--json]` while preserving 100% of Phase 1–6 flags and workflows.
+- Deterministic test suite expanded from 92 to **100 passing tests** across all 13 crates (5 new `orness-eval` tests + 3 new `orness-cli` Phase 7 tests + expanded parser/LoopGuard unit assertions), remaining 100% offline-safe and MSRV 1.85 verified (`310` resolved packages, `236` declaring `rust-version`, `0` exceeding `1.85`).
+
+### Changed (Evidence-Driven Optimizations Validated on Live NIM-2 Coder 7B)
+- `orness-tools`:
+  - Changed compact tool catalog format (`format_compact_signature`) from `tool(arg:type)` to JSON-key-friendly `- tool [access]: description args: req, opt?` after observing live NIM-2 Coder 7B mimicking pseudo-call syntax (`edit_file(end_line:11,...)`).
+  - Added actionable `read_file`/`write_file` recovery hint when `edit_file` cannot locate `old_text`.
+- `orness-agent`:
+  - Added concrete `<tool_call>` JSON examples and read -> edit -> verify -> finish guidance to `TextStructured` prompts while keeping system prompts compact for 4,096-token windows.
+  - Added `parse_model_response_with_tools`: safely accepts standalone pure-JSON or ```` ```json ```` registered tool call object(s) (1 or more consecutive objects with zero surrounding prose and strict allowed-key checks) while converting bare `<tool>(...)` pseudo-calls into `ParsedTurn::Malformed` recovery — preserving strict prose safety.
+  - Made `LoopGuard` workspace-mutation-aware (`record_workspace_mutation`) so edit -> re-test (`run_command`, `read_file`, etc.) cycles are permitted while repeated identical writes or stagnant loops still trip.
+  - Updated `execute_repair_loop` to verify workspace state even after an attempt hits `AgentLimitExceeded`/`AgentLoopDetected` instead of aborting early, and updated repair prompts to avoid redundant manual test runs.
+  - Capped injected `repo_tokens` to 256 tokens during `AgentMode::Review` to avoid duplicating target file/diff snapshots.
+- `orness-context`:
+  - Updated `select_relevant_context` (`SelectionConfig::max_snippets = 2`) to pack up to 2 distinct-file focus snippets within `repo_tokens`, prioritizing non-test implementation files ahead of test files.
+- Updated `MockProvider` health version to `"mock-phase7"`, updated TUI/REPL/config Phase 7 banners, and documented real local `NIM-2 Coder 7B` benchmark results (baseline 20% / 0 tool calls -> optimized 40% / 42 tool calls at 88.1% success, `+20.0 pp` over Raw).
+
 ## [0.1.0] — Phase 6: Advanced Intelligence (2026-12-23)
 
 ### Added

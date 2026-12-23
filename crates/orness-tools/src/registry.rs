@@ -328,26 +328,33 @@ fn format_compact_signature(tool: &dyn Tool) -> String {
         .get("properties")
         .and_then(Value::as_object)
         .map(|props| {
-            props
-                .iter()
-                .map(|(key, val)| {
-                    let kind = val.get("type").and_then(Value::as_str).unwrap_or("any");
-                    let opt = if required.contains(&key.as_str()) {
-                        ""
-                    } else {
-                        "?"
-                    };
-                    format!("{key}{opt}:{kind}")
-                })
-                .collect::<Vec<_>>()
-                .join(",")
+            let mut req_keys = Vec::new();
+            let mut opt_keys = Vec::new();
+            for key in props.keys() {
+                if required.contains(&key.as_str()) {
+                    req_keys.push(key.as_str().to_string());
+                } else {
+                    opt_keys.push(format!("{key}?"));
+                }
+            }
+            req_keys.extend(opt_keys);
+            req_keys.join(", ")
         })
         .unwrap_or_default();
 
-    format!(
-        "- {}({params})[{}]: {}",
-        tool.name(),
-        tool.access(),
-        tool.description()
-    )
+    if params.is_empty() {
+        format!(
+            "- {} [{}]: {}",
+            tool.name(),
+            tool.access(),
+            tool.description()
+        )
+    } else {
+        format!(
+            "- {} [{}]: {} args: {params}",
+            tool.name(),
+            tool.access(),
+            tool.description()
+        )
+    }
 }

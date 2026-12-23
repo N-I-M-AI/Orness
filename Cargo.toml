@@ -12,6 +12,7 @@ members = [
     "crates/orness-tools",
     "crates/orness-agent",
     "crates/orness-tui",
+    "crates/orness-eval",
     "crates/orness-cli",
 ]
 

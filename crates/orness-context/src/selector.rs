@@ -13,6 +13,7 @@ pub struct SelectionConfig {
     pub max_files: usize,
     pub max_symbols_per_file: usize,
     pub include_top_snippet: bool,
+    pub max_snippets: usize,
     pub snippet_max_lines: usize,
 }
 
@@ -22,6 +23,7 @@ impl Default for SelectionConfig {
             max_files: 16,
             max_symbols_per_file: 8,
             include_top_snippet: true,
+            max_snippets: 2,
             snippet_max_lines: 18,
         }
     }
@@ -101,7 +103,7 @@ pub fn select_relevant_context(
         lines.push(header);
     }
 
-    let mut top_snippet_candidate: Option<(&IndexedFile, &CodeSymbol)> = None;
+    let mut snippet_candidates: Vec<(&IndexedFile, &CodeSymbol, u32)> = Vec::new();
 
     for (file, score, matched_syms) in ranked.into_iter().take(config.max_files) {
         let display_syms: Vec<&CodeSymbol> = if !matched_syms.is_empty() {
@@ -117,12 +119,10 @@ pub fn select_relevant_context(
                 .collect()
         };
 
-        if top_snippet_candidate.is_none()
-            && config.include_top_snippet
-            && score >= 20
-            && let Some(&best_sym) = matched_syms.first()
-        {
-            top_snippet_candidate = Some((file, best_sym));
+        if config.include_top_snippet && score >= 20 {
+            if let Some(&best_sym) = matched_syms.first().or_else(|| display_syms.first()) {
+                snippet_candidates.push((file, best_sym, score));
+            }
         }
 
         let line = format_file_entry(file, &display_syms);
@@ -144,14 +144,33 @@ pub fn select_relevant_context(
         });
     }
 
-    if let (Some(ws_policy), Some((file, sym))) = (policy, top_snippet_candidate)
-        && let Some(snippet_block) =
-            build_focused_snippet(ws_policy, file, sym, config.snippet_max_lines)
+    if let Some(ws_policy) = policy
+        && config.include_top_snippet
+        && config.max_snippets > 0
     {
-        let candidate = format!("{}\n\n{snippet_block}", lines.join("\n"));
-        if estimate_tokens(&candidate) <= budget_tokens {
-            lines.push(String::new());
-            lines.push(snippet_block);
+        // Prefer non-test implementation files ahead of test files when picking focus snippets.
+        snippet_candidates.sort_by(|a, b| {
+            is_test_path(&a.0.path)
+                .cmp(&is_test_path(&b.0.path))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.0.path.cmp(&b.0.path))
+        });
+
+        let mut added_snippets = 0_usize;
+        for (file, sym, _) in snippet_candidates {
+            if added_snippets >= config.max_snippets {
+                break;
+            }
+            if let Some(snippet_block) =
+                build_focused_snippet(ws_policy, file, sym, config.snippet_max_lines)
+            {
+                let candidate = format!("{}\n\n{snippet_block}", lines.join("\n"));
+                if estimate_tokens(&candidate) <= budget_tokens {
+                    lines.push(String::new());
+                    lines.push(snippet_block);
+                    added_snippets += 1;
+                }
+            }
         }
     }
 
@@ -377,6 +396,19 @@ fn is_stop_word(word: &str) -> bool {
             | "change"
             | "make"
     )
+}
+
+fn is_test_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    file_name.starts_with("test_")
+        || file_name == "test.js"
+        || file_name == "test.ts"
+        || file_name.contains(".test.")
+        || file_name.contains(".spec.")
+        || file_name.ends_with("_test.rs")
+        || file_name.ends_with("test.java")
+        || lower.starts_with("tests/")
 }
 
 fn is_entrypoint(file_name: &str) -> bool {

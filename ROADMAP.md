@@ -32,7 +32,10 @@
   - `OpenAiCompatProvider` (`llamacpp`, `lmstudio`, `vllm`, `openai-compatible`) with HTTP/SSE streaming, `reasoning_content` + `<think>` splitting, incremental native tool calling, `/v1/models`, retries, cancellation, and API-key/header redaction
   - Deterministic task-based model routing (`[routing]` for `default`, `planning`, `review`, `coding`, `fast`, plus explicit `fallback`) surfaced in `/status`, `/settings`, TUI header/Context drawer, and `orness doctor`
   - `orness-mcp`: real MCP JSON-RPC 2.0 stdio client with `[mcp.servers.<name>]` config, `tools/list`, namespaced `mcp:<server>:<tool>` `McpToolAdapter`, strict JSON Schema validation, explicit approval gating (`mcp-gated:` scope), secret redaction, untrusted output isolation, timeouts, clean process teardown, and `/mcp` / `/tools` / `doctor` integration
-- [ ] **Phase 7 — Evaluation and optimization** *(awaiting user approval)*
-  - Reproducible isolated benchmarks comparing raw vs ORNESS-wrapped NIM-2 & NIM-3 across Python, Java, JS, TS, Rust
-- [ ] **Phase 8 — Release**
+- [x] **Phase 7 — Evaluation and optimization**
+  - `orness-eval` (13th active crate): reproducible isolated `tempfile` multi-language benchmark harness (`Python`, `Java`, `JavaScript`, `TypeScript`, `Rust`) comparing Raw Model vs ORNESS-Wrapped runs under identical 4,096-token `ContextBudget` constraints, with graceful host toolchain probing, automated command/structured-output verifiers, and secret-redacted JSON + Markdown reports
+  - `orness-cli`: `orness eval list` and `orness eval run` (`--mode`, `--lang`, `--task`, `--category`, `--seed`, `--task-timeout`, `--no-repair`, `--output`, `--json`)
+  - Real local **NIM-2 Coder 7B** (`hf.co/NIM-AI/NIM-2-Coder-7B:Q4_K_M`) live verification (`doctor`, `models`, streaming chat, agent tool calling, `--plan`, `--review`, `/compact`, and full 10-task Raw-vs-ORNESS benchmarks)
+  - Evidence-driven optimizations for 4,096-token local models (JSON-key compact tool catalog, concrete `<tool_call>` prompting, prose-safe standalone/multi-JSON parser & bare-call recovery, multi-snippet implementation-first context selection, mutation-aware `LoopGuard`, review-mode context deduplication, and repair-loop post-limit verification), doubling live NIM-2 pass rate from 20% to 40% (`+20.0 pp` over Raw) and unlocking 42 tool calls (88.1% success) from 0 baseline
+- [ ] **Phase 8 — Release** *(awaiting user approval)*
   - Cross-platform builds, install scripts, GitHub Actions CI, release binaries, final docs & integration suite

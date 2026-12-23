@@ -142,7 +142,7 @@ pub async fn run_interactive(
     println!(
         "{} {} {}",
         theme.text("ORNESS"),
-        theme.muted("v0.1.0 · Phase 6 (Line REPL · Ratatui TUI available on interactive TTY)"),
+        theme.muted("v0.1.0 · Phase 7 (Line REPL · Ratatui TUI available on interactive TTY)"),
         if provider.id() == "mock" {
             theme.warn("[MOCK PROVIDER]")
         } else {

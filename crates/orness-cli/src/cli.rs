@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use orness_core::PermissionMode;
+use orness_eval::{EvalCategory, EvalLanguage, EvalMode};
 
 /// ORNESS — Local-first AI coding agent harness optimized for NIM AI language models.
 #[derive(Debug, Clone, Parser)]
@@ -188,6 +189,58 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCommand,
     },
+    /// Run or inspect reproducible multi-language evaluation benchmarks (Raw vs ORNESS).
+    Eval {
+        #[command(subcommand)]
+        action: EvalCommand,
+    },
+}
+
+/// Actions under `orness eval`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum EvalCommand {
+    /// List built-in multi-language benchmark tasks and detected host toolchains.
+    List {
+        /// Filter tasks by language (repeatable: python, java, javascript, typescript, rust).
+        #[arg(long = "lang")]
+        languages: Vec<EvalLanguage>,
+        /// Filter tasks by category (repeatable: bug_fix, multi_file, targeted_edit, repair, plan_review).
+        #[arg(long = "category")]
+        categories: Vec<EvalCategory>,
+        /// Output machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute isolated multi-language benchmarks comparing Raw vs ORNESS-wrapped runs.
+    Run {
+        /// Evaluation mode: raw, orness, or compare (default: compare).
+        #[arg(long, default_value = "compare")]
+        mode: EvalMode,
+        /// Filter tasks by language (repeatable: python, java, javascript, typescript, rust).
+        #[arg(long = "lang")]
+        languages: Vec<EvalLanguage>,
+        /// Filter tasks by exact task ID (repeatable).
+        #[arg(long = "task")]
+        tasks: Vec<String>,
+        /// Filter tasks by category (repeatable: bug_fix, multi_file, targeted_edit, repair, plan_review).
+        #[arg(long = "category")]
+        categories: Vec<EvalCategory>,
+        /// Optional deterministic sampling seed passed to the inference provider.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Per-task wall-clock timeout in seconds (minimum 5).
+        #[arg(long, default_value_t = 180)]
+        task_timeout: u64,
+        /// Disable specialized `run_repair` loop on repair tasks (use standard agent loop instead).
+        #[arg(long)]
+        no_repair: bool,
+        /// Write redacted evaluation report artifact(s) to PATH (.json, .md, or base path for both).
+        #[arg(short, long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Print machine-readable JSON report to stdout instead of Markdown summary tables.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Actions under `orness config`.
@@ -322,6 +375,49 @@ mod tests {
 
         assert!(Cli::try_parse_from(["orness", "--plan", "--review"]).is_err());
         assert!(Cli::try_parse_from(["orness", "--repair", "cargo test", "--readonly"]).is_err());
+
+        let eval_list = Cli::try_parse_from([
+            "orness", "eval", "list", "--lang", "python", "--lang", "rust", "--json",
+        ])?;
+        assert!(matches!(
+            eval_list.command,
+            Some(Command::Eval {
+                action: EvalCommand::List { json: true, .. }
+            })
+        ));
+
+        let eval_run = Cli::try_parse_from([
+            "orness",
+            "--provider",
+            "mock",
+            "eval",
+            "run",
+            "--mode",
+            "compare",
+            "--lang",
+            "rust",
+            "--task",
+            "rs-multifile-stats",
+            "--seed",
+            "42",
+            "--task-timeout",
+            "90",
+            "--output",
+            "/tmp/report.json",
+            "--json",
+        ])?;
+        assert!(matches!(
+            eval_run.command,
+            Some(Command::Eval {
+                action: EvalCommand::Run {
+                    mode: EvalMode::Compare,
+                    seed: Some(42),
+                    task_timeout: 90,
+                    json: true,
+                    ..
+                }
+            })
+        ));
         Ok(())
     }
 }

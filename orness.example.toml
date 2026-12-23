@@ -1,5 +1,6 @@
-# ORNESS — Example Configuration (Phase 6)
+# ORNESS — Example Configuration (Phase 7)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
+# Run `orness eval list` / `orness eval run --mode compare` to evaluate Raw vs ORNESS-wrapped models under the [context] budget below.
 
 [general]
 default_model = "nim-2-coder"

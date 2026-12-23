@@ -4,7 +4,8 @@ use std::time::Duration;
 use orness_agent::{
     AgentEngine, AgentEvent, AgentRunConfig, AgentState, AgentStopReason, LoopGuard, ParsedTurn,
     RecoveryKind, RepeatCheck, ToolCallOrigin, canonical_action_signature, parse_model_response,
-    sanitize_untrusted_tool_content, trim_messages_to_budget, trim_messages_with_goal,
+    parse_model_response_with_tools, sanitize_untrusted_tool_content, trim_messages_to_budget,
+    trim_messages_with_goal,
 };
 use orness_core::{
     AgentConfig, ChatMessage, ChatResponse, CompletionMeta, ContextBudget, FinishReason,
@@ -131,9 +132,71 @@ fn parser_handles_text_native_fenced_malformed_and_prose_safety() {
         "Example payload: {\"name\":\"read_file\",\"arguments\":{\"path\":\"Cargo.toml\"}}",
         Vec::new(),
     );
+    let known = vec!["read_file".to_string(), "edit_file".to_string()];
     assert!(matches!(
-        parse_model_response(ToolCallProtocol::TextStructured, &prose_json, 4),
+        parse_model_response_with_tools(ToolCallProtocol::TextStructured, &prose_json, 4, &known),
         ParsedTurn::FinalAnswer { .. }
+    ));
+
+    // Phase 7 optimization: standalone pure-JSON or ```json fenced registered tool calls are
+    // accepted safely for small TextStructured models (e.g., NIM-2 Coder 7B).
+    let standalone_json = dummy_response(
+        "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"a.py\",\"old_text\":\"x\",\"new_text\":\"y\"}}",
+        Vec::new(),
+    );
+    match parse_model_response_with_tools(
+        ToolCallProtocol::TextStructured,
+        &standalone_json,
+        4,
+        &known,
+    ) {
+        ParsedTurn::ToolCalls { calls, .. } => {
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].call.name, "edit_file");
+        }
+        other => assert!(matches!(other, ParsedTurn::ToolCalls { .. })),
+    }
+
+    let fenced_json = dummy_response(
+        "```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.py\"}}\n```",
+        Vec::new(),
+    );
+    assert!(matches!(
+        parse_model_response_with_tools(ToolCallProtocol::TextStructured, &fenced_json, 4, &known),
+        ParsedTurn::ToolCalls { .. }
+    ));
+
+    // Multiple consecutive standalone JSON tool calls (as emitted by NIM-2 Coder 7B on multi-file tasks).
+    let multi_json = dummy_response(
+        "{\"name\":\"edit_file\",\"arguments\":{\"path\":\"a.rs\",\"old_text\":\"1\",\"new_text\":\"2\"}}\n\
+         {\"name\":\"edit_file\",\"arguments\":{\"path\":\"b.rs\",\"old_text\":\"3\",\"new_text\":\"4\"}}",
+        Vec::new(),
+    );
+    match parse_model_response_with_tools(ToolCallProtocol::TextStructured, &multi_json, 4, &known)
+    {
+        ParsedTurn::ToolCalls { calls, .. } => {
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].call.name, "edit_file");
+            assert_eq!(calls[1].call.name, "edit_file");
+        }
+        other => assert!(matches!(other, ParsedTurn::ToolCalls { .. })),
+    }
+
+    // Unregistered JSON objects remain FinalAnswer (never executed).
+    let unknown_json = dummy_response(
+        "{\"name\":\"not_a_tool\",\"arguments\":{\"x\":1}}",
+        Vec::new(),
+    );
+    assert!(matches!(
+        parse_model_response_with_tools(ToolCallProtocol::TextStructured, &unknown_json, 4, &known),
+        ParsedTurn::FinalAnswer { .. }
+    ));
+
+    // Bare pseudo-calls like `edit_file(path:a.py)` trigger Malformed recovery instead of exiting.
+    let bare_call = dummy_response("edit_file(path:a.py,new_text=\"fixed\")", Vec::new());
+    assert!(matches!(
+        parse_model_response_with_tools(ToolCallProtocol::TextStructured, &bare_call, 4, &known),
+        ParsedTurn::Malformed { .. }
     ));
 
     // Native calls take precedence under NativeWithTextFallback.
@@ -190,6 +253,34 @@ fn loop_guard_normalizes_keys_and_detects_ping_pong_cycles() {
     assert!(matches!(
         ping_pong.check_action("read_file", &json!({"path": "b"})),
         RepeatCheck::TripLoop { .. }
+    ));
+
+    // Phase 7 optimization: workspace mutations reset observation/re-test counters so
+    // edit -> test -> edit -> test cycles are permitted, while repeated identical writes still trip.
+    let mut edit_verify = LoopGuard::new(2);
+    assert_eq!(
+        edit_verify.check_action("run_command", &json!({"command": "cargo test"})),
+        RepeatCheck::Allow
+    );
+    assert_eq!(
+        edit_verify.check_action(
+            "edit_file",
+            &json!({"path": "a.rs", "old_text": "1", "new_text": "2"})
+        ),
+        RepeatCheck::Allow
+    );
+    edit_verify.record_workspace_mutation();
+    assert_eq!(
+        edit_verify.check_action("run_command", &json!({"command": "cargo test"})),
+        RepeatCheck::Allow
+    );
+    // Repeated identical write still triggers WarnAndRecover even after mutation reset.
+    assert!(matches!(
+        edit_verify.check_action(
+            "edit_file",
+            &json!({"path": "a.rs", "old_text": "1", "new_text": "2"})
+        ),
+        RepeatCheck::WarnAndRecover { .. }
     ));
 }
 
