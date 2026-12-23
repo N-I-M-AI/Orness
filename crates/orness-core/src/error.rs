@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::types::PermissionMode;
+
 /// Unified error type shared across ORNESS crates.
 #[derive(Debug, Error)]
 pub enum OrnessError {
@@ -67,6 +69,22 @@ pub enum OrnessError {
 
     #[error("agent loop detected: repeated action '{action}' {count} times")]
     AgentLoopDetected { action: String, count: u32 },
+
+    #[error("permission denied for '{action}' in {mode} mode: {reason}")]
+    PermissionDenied {
+        action: String,
+        mode: PermissionMode,
+        reason: String,
+    },
+
+    #[error("approval denied for '{action}': {reason}")]
+    ApprovalDenied { action: String, reason: String },
+
+    #[error("command '{command}' failed: {message}")]
+    CommandExecution { command: String, message: String },
+
+    #[error("git '{command}' failed: {message}")]
+    GitError { command: String, message: String },
 
     #[error("I/O error at {path}: {source}")]
     Io {

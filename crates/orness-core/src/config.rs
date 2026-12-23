@@ -24,6 +24,8 @@ pub struct OrnessConfig {
     #[serde(default)]
     pub agent: AgentConfig,
     #[serde(default)]
+    pub terminal: TerminalConfig,
+    #[serde(default)]
     pub logging: LoggingConfig,
     #[serde(default)]
     pub profiles: BTreeMap<String, ModelProfileOverride>,
@@ -145,6 +147,50 @@ impl AgentConfig {
     }
 }
 
+/// Managed terminal command execution settings (Phase 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalConfig {
+    pub default_timeout_secs: u64,
+    pub max_timeout_secs: u64,
+    pub max_output_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            default_timeout_secs: 30,
+            max_timeout_secs: 120,
+            max_output_bytes: 4_096,
+            shell: None,
+        }
+    }
+}
+
+impl TerminalConfig {
+    /// Validates managed command execution bounds.
+    pub fn validate(&self) -> Result<()> {
+        if self.default_timeout_secs < 1 {
+            return Err(OrnessError::Config(
+                "terminal.default_timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.max_timeout_secs < self.default_timeout_secs {
+            return Err(OrnessError::Config(format!(
+                "terminal.max_timeout_secs ({}) must be >= default_timeout_secs ({})",
+                self.max_timeout_secs, self.default_timeout_secs
+            )));
+        }
+        if self.max_output_bytes < 256 {
+            return Err(OrnessError::Config(
+                "terminal.max_output_bytes must be at least 256".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Structured logging settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggingConfig {
@@ -193,6 +239,8 @@ struct OrnessConfigLayer {
     #[serde(default)]
     agent: Option<AgentConfigLayer>,
     #[serde(default)]
+    terminal: Option<TerminalConfigLayer>,
+    #[serde(default)]
     logging: Option<LoggingConfigLayer>,
     #[serde(default)]
     profiles: BTreeMap<String, ModelProfileOverride>,
@@ -239,6 +287,14 @@ struct AgentConfigLayer {
     max_repeated_actions: Option<u32>,
     max_tool_output_bytes: Option<usize>,
     max_total_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TerminalConfigLayer {
+    default_timeout_secs: Option<u64>,
+    max_timeout_secs: Option<u64>,
+    max_output_bytes: Option<usize>,
+    shell: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -432,6 +488,20 @@ impl OrnessConfig {
                 self.agent.max_total_tokens = v;
             }
         }
+        if let Some(t) = layer.terminal {
+            if let Some(v) = t.default_timeout_secs {
+                self.terminal.default_timeout_secs = v;
+            }
+            if let Some(v) = t.max_timeout_secs {
+                self.terminal.max_timeout_secs = v;
+            }
+            if let Some(v) = t.max_output_bytes {
+                self.terminal.max_output_bytes = v;
+            }
+            if let Some(v) = t.shell {
+                self.terminal.shell = Some(v);
+            }
+        }
         if let Some(l) = layer.logging {
             if let Some(v) = l.level {
                 self.logging.level = v;
@@ -531,6 +601,7 @@ impl OrnessConfig {
         self.context.validate()?;
         self.generation.validate()?;
         self.agent.validate()?;
+        self.terminal.validate()?;
         let level_lc = self.logging.level.trim().to_ascii_lowercase();
         let valid_level = matches!(
             level_lc.as_str(),
@@ -553,7 +624,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 2)
+        r#"# ORNESS configuration (Phase 3)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -596,6 +667,13 @@ max_malformed_retries = 2
 max_repeated_actions = 2
 max_tool_output_bytes = 6144
 max_total_tokens = 24576
+
+[terminal]
+default_timeout_secs = 30
+max_timeout_secs = 120
+max_output_bytes = 4096
+# Optional shell override (defaults to `sh` on Unix, `cmd` on Windows)
+# shell = "/bin/sh"
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off
