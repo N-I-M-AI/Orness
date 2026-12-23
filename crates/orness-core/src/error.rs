@@ -86,6 +86,12 @@ pub enum OrnessError {
     #[error("git '{command}' failed: {message}")]
     GitError { command: String, message: String },
 
+    #[error("context error: {0}")]
+    Context(String),
+
+    #[error("memory storage error: {0}")]
+    Memory(String),
+
     #[error("I/O error at {path}: {source}")]
     Io {
         path: PathBuf,

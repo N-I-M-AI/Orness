@@ -4,8 +4,9 @@ use std::path::Path;
 use futures::stream;
 use orness_core::{
     AgentConfig, ConfigLoadOptions, ContextBudget, FinishReason, GenerationParams, InferenceTiming,
-    MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig, PermissionMode,
-    Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, collect_stream, estimate_tokens,
+    MemoryConfig, MemoryFit, ModelInfo, ModelProfileOverride, ModelProfileRegistry, OrnessConfig,
+    PermissionMode, Role, StreamEvent, TokenUsage, ToolCall, ToolCallProtocol, collect_stream,
+    estimate_tokens,
 };
 use serde_json::json;
 
@@ -278,6 +279,50 @@ max_tool_output_bytes = 2048
     let mut bad_tokens = OrnessConfig::default();
     bad_tokens.agent.max_total_tokens = 100;
     assert!(bad_tokens.validate().is_err());
+
+    Ok(())
+}
+
+#[test]
+fn memory_config_defaults_merge_and_validation() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = OrnessConfig::default();
+    assert_eq!(cfg.memory, MemoryConfig::default());
+    assert!(cfg.memory.enabled);
+    assert!(cfg.memory.db_path.is_none());
+    assert_eq!(cfg.memory.instructions_max_tokens, 256);
+    assert_eq!(cfg.memory.auto_compact_threshold_pct, 80);
+
+    let mut merged = OrnessConfig::default();
+    merged.merge_toml_str(
+        r#"
+[memory]
+enabled = false
+db_path = "/tmp/custom-orness.db"
+instructions_max_tokens = 384
+auto_compact_threshold_pct = 75
+"#,
+        Path::new("memory.toml"),
+    )?;
+    merged.validate()?;
+    assert!(!merged.memory.enabled);
+    assert_eq!(
+        merged.memory.db_path.as_deref(),
+        Some(Path::new("/tmp/custom-orness.db"))
+    );
+    assert_eq!(merged.memory.instructions_max_tokens, 384);
+    assert_eq!(merged.memory.auto_compact_threshold_pct, 75);
+
+    let mut bad_instr = OrnessConfig::default();
+    bad_instr.memory.instructions_max_tokens = 16;
+    assert!(bad_instr.validate().is_err());
+
+    let mut bad_thresh = OrnessConfig::default();
+    bad_thresh.memory.auto_compact_threshold_pct = 40;
+    assert!(bad_thresh.validate().is_err());
+
+    let mut bad_thresh_hi = OrnessConfig::default();
+    bad_thresh_hi.memory.auto_compact_threshold_pct = 101;
+    assert!(bad_thresh_hi.validate().is_err());
 
     Ok(())
 }

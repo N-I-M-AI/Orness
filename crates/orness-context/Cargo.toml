@@ -1,0 +1,28 @@
+[package]
+name = "orness-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Repository indexing, Tree-sitter symbol extraction, token-aware selection, and context compaction for ORNESS"
+
+[lints]
+workspace = true
+
+[dependencies]
+ignore.workspace = true
+orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tree-sitter.workspace = true
+tree-sitter-java.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

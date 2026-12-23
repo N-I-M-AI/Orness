@@ -1,0 +1,23 @@
+[package]
+name = "orness-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Local SQLite session/project memory persistence and ORNESS.md workspace instruction loader for ORNESS"
+
+[lints]
+workspace = true
+
+[dependencies]
+dirs.workspace = true
+orness-core = { path = "../orness-core" }
+orness-security = { path = "../orness-security" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

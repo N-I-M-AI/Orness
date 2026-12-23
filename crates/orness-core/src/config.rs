@@ -26,6 +26,8 @@ pub struct OrnessConfig {
     #[serde(default)]
     pub terminal: TerminalConfig,
     #[serde(default)]
+    pub memory: MemoryConfig,
+    #[serde(default)]
     pub logging: LoggingConfig,
     #[serde(default)]
     pub profiles: BTreeMap<String, ModelProfileOverride>,
@@ -191,6 +193,45 @@ impl TerminalConfig {
     }
 }
 
+/// Local SQLite memory, session persistence, `ORNESS.md`, and compaction settings (Phase 4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryConfig {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_path: Option<PathBuf>,
+    pub instructions_max_tokens: u32,
+    pub auto_compact_threshold_pct: u8,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            db_path: None,
+            instructions_max_tokens: 256,
+            auto_compact_threshold_pct: 80,
+        }
+    }
+}
+
+impl MemoryConfig {
+    /// Validates memory persistence and compaction bounds.
+    pub fn validate(&self) -> Result<()> {
+        if self.instructions_max_tokens < 32 {
+            return Err(OrnessError::Config(
+                "memory.instructions_max_tokens must be at least 32".to_string(),
+            ));
+        }
+        if !(50..=100).contains(&self.auto_compact_threshold_pct) {
+            return Err(OrnessError::Config(format!(
+                "memory.auto_compact_threshold_pct must be between 50 and 100, got {}",
+                self.auto_compact_threshold_pct
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Structured logging settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoggingConfig {
@@ -240,6 +281,8 @@ struct OrnessConfigLayer {
     agent: Option<AgentConfigLayer>,
     #[serde(default)]
     terminal: Option<TerminalConfigLayer>,
+    #[serde(default)]
+    memory: Option<MemoryConfigLayer>,
     #[serde(default)]
     logging: Option<LoggingConfigLayer>,
     #[serde(default)]
@@ -295,6 +338,14 @@ struct TerminalConfigLayer {
     max_timeout_secs: Option<u64>,
     max_output_bytes: Option<usize>,
     shell: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct MemoryConfigLayer {
+    enabled: Option<bool>,
+    db_path: Option<PathBuf>,
+    instructions_max_tokens: Option<u32>,
+    auto_compact_threshold_pct: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -502,6 +553,20 @@ impl OrnessConfig {
                 self.terminal.shell = Some(v);
             }
         }
+        if let Some(m) = layer.memory {
+            if let Some(v) = m.enabled {
+                self.memory.enabled = v;
+            }
+            if let Some(v) = m.db_path {
+                self.memory.db_path = Some(v);
+            }
+            if let Some(v) = m.instructions_max_tokens {
+                self.memory.instructions_max_tokens = v;
+            }
+            if let Some(v) = m.auto_compact_threshold_pct {
+                self.memory.auto_compact_threshold_pct = v;
+            }
+        }
         if let Some(l) = layer.logging {
             if let Some(v) = l.level {
                 self.logging.level = v;
@@ -561,6 +626,17 @@ impl OrnessConfig {
             })?;
             self.agent.max_iterations = parsed;
         }
+        if let Ok(v) = env::var("ORNESS_MEMORY_DB")
+            && !v.trim().is_empty()
+        {
+            self.memory.db_path = Some(PathBuf::from(v));
+        }
+        if let Ok(v) = env::var("ORNESS_NO_MEMORY") {
+            let trimmed = v.trim().to_ascii_lowercase();
+            if matches!(trimmed.as_str(), "1" | "true" | "yes") {
+                self.memory.enabled = false;
+            }
+        }
         Ok(())
     }
 
@@ -602,6 +678,7 @@ impl OrnessConfig {
         self.generation.validate()?;
         self.agent.validate()?;
         self.terminal.validate()?;
+        self.memory.validate()?;
         let level_lc = self.logging.level.trim().to_ascii_lowercase();
         let valid_level = matches!(
             level_lc.as_str(),
@@ -624,7 +701,7 @@ impl OrnessConfig {
 
     /// Returns a documented example configuration file suitable for `orness config init`.
     pub fn example_toml() -> &'static str {
-        r#"# ORNESS configuration (Phase 3)
+        r#"# ORNESS configuration (Phase 4)
 # Precedence: defaults < global config < project (.orness/config.toml or orness.toml) < --config < ORNESS_* env < CLI flags
 
 [general]
@@ -674,6 +751,13 @@ max_timeout_secs = 120
 max_output_bytes = 4096
 # Optional shell override (defaults to `sh` on Unix, `cmd` on Windows)
 # shell = "/bin/sh"
+
+[memory]
+enabled = true
+# Optional SQLite database override (defaults to OS local data dir: orness/memory.db)
+# db_path = "/path/to/memory.db"
+instructions_max_tokens = 256
+auto_compact_threshold_pct = 80
 
 [logging]
 level = "warn" # trace | debug | info | warn | error | off
